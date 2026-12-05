@@ -2,6 +2,12 @@
 
 Pure Sudoku is an offline-first, ad-free Material Design 3 Sudoku PWA and Kotlin Android wrapper with zero external runtime dependencies and zero Android permissions.
 
+## Screenshots
+
+| Light Indigo & Smart Hint | Dark Mode & Auto-Notes | Emerald Material 3 Theme | Dark Mode Settings |
+| :---: | :---: | :---: | :---: |
+| <img src="./docs/screenshots/screenshot-1-light-gameplay.png" width="200" alt="Light Indigo gameplay with Smart Hint" /> | <img src="./docs/screenshots/screenshot-2-dark-notes.png" width="200" alt="Dark Mode with Auto-Notes enabled" /> | <img src="./docs/screenshots/screenshot-3-emerald-theme.png" width="200" alt="Emerald Material 3 accent theme" /> | <img src="./docs/screenshots/screenshot-4-dark-settings.png" width="200" alt="Dark Mode Game Settings modal" /> |
+
 ## Features
 
 - **Five modes:** Easy, Medium, Hard, Expert, and UTC-deterministic Daily Challenge
