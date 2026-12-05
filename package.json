@@ -1,6 +1,6 @@
 {
   "name": "pure-sudoku",
-  "version": "0.2.3",
+  "version": "0.2.4",
   "private": true,
   "type": "module",
   "description": "Pure Sudoku Material 3 offline PWA and Kotlin Android app",
