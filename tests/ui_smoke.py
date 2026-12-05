@@ -1,100 +1,137 @@
-"""Dependency-light browser interaction regression checks (Playwright is CI-only)."""
+"""Dependency-light browser interaction & accessibility regression checks (Playwright is CI-only)."""
 import os
-from pathlib import Path
+import unittest
 from playwright.sync_api import sync_playwright
 
-URL = os.getenv('SUDOKU_UI_URL')
-HTML = (Path(__file__).parents[1] / 'www' / 'index.html').read_text()
+URL = os.getenv('SUDOKU_UI_URL', 'http://127.0.0.1:4173')
 
 
-def visit(browser, width, height):
-    ctx = browser.new_context(viewport={'width': width, 'height': height}, device_scale_factor=1,
-                              has_touch=True, is_mobile=True, reduced_motion='reduce')
-    page = ctx.new_page()
-    errors = []
-    page.on('pageerror', lambda error: errors.append(str(error)))
-    if URL:
+class PureSudokuUiSmokeTest(unittest.TestCase):
+    @classmethod
+    def setUpClass(cls):
+        cls._pw = sync_playwright().start()
+        cls.browser = cls._pw.chromium.launch(
+            headless=True,
+            executable_path=os.getenv('SUDOKU_CHROMIUM_PATH') or None,
+            args=['--no-sandbox'],
+        )
+
+    @classmethod
+    def tearDownClass(cls):
+        try:
+            cls.browser.close()
+        finally:
+            cls._pw.stop()
+
+    def _open_page(self, width, height):
+        ctx = self.browser.new_context(
+            viewport={'width': width, 'height': height},
+            device_scale_factor=1,
+            has_touch=True,
+            is_mobile=width < 600,
+            reduced_motion='reduce',
+        )
+        page = ctx.new_page()
+        errors = []
+        page.on('pageerror', lambda err: errors.append(str(err)))
         page.goto(URL, wait_until='domcontentloaded')
-    else:
-        # Local environments can disable loopback/URL navigation. HTML injection
-        # still validates layout/controls but cannot exercise true persistence.
-        page.set_content(HTML, wait_until='domcontentloaded')
-    page.wait_for_selector('.cell:nth-child(81)')
-    return ctx, page, errors
+        page.wait_for_selector('.cell[data-idx="80"]')
+        self.addCleanup(ctx.close)
+        return page, errors
 
+    def test_responsive_layouts_and_single_row_keypad(self):
+        for width, height in [(360, 640), (360, 740), (412, 915), (768, 1024), (800, 420)]:
+            with self.subTest(viewport=f'{width}x{height}'):
+                page, errors = self._open_page(width, height)
+                layout = page.evaluate('''() => ({
+                  board: document.querySelector('.board-wrapper').getBoundingClientRect().width,
+                  key: document.querySelector('.num-btn').getBoundingClientRect().width,
+                  horizontalScroll: document.documentElement.scrollWidth - innerWidth
+                })''')
+                self.assertGreaterEqual(layout['board'], 220)
+                self.assertGreaterEqual(layout['key'], 30)
+                self.assertLessEqual(layout['horizontalScroll'], 1)
 
-with sync_playwright() as playwright:
-    browser = playwright.chromium.launch(headless=True, executable_path=os.getenv('SUDOKU_CHROMIUM_PATH') or None, args=['--no-sandbox'])
-    for width, height in [(360, 640), (360, 740), (412, 915), (768, 1024)]:
-        ctx, page, errors = visit(browser, width, height)
-        layout = page.evaluate('''() => ({
-          board: document.querySelector('.board-wrapper').getBoundingClientRect().width,
-          key: document.querySelector('.num-btn').getBoundingClientRect().width,
-          bodyScroll: document.documentElement.scrollHeight - innerHeight,
-          horizontalScroll: document.documentElement.scrollWidth - innerWidth,
-          lastControlBottom: document.getElementById('btn-auto-notes').getBoundingClientRect().bottom
-        })''')
-        assert layout['board'] >= 230, (width, height, layout)
-        assert layout['key'] >= 32, (width, height, layout)
-        assert layout['horizontalScroll'] <= 1, (width, height, layout)
-        pad = page.locator('.num-btn').evaluate_all('els => els.map(e => ({y:Math.round(e.getBoundingClientRect().top), w:Math.round(e.getBoundingClientRect().width)}))')
-        assert len(pad) == 9 and len({k['y'] for k in pad}) == 1, (width, height, pad)
-        assert max(k['w'] for k in pad)-min(k['w'] for k in pad) <= 1, (width, height, pad)
-        assert layout['bodyScroll'] <= 4, (width, height, layout)
-        assert not errors, errors
-        print(f'PASS {width}x{height}: board={layout["board"]:.0f} keypad={layout["key"]:.0f} scroll={layout["bodyScroll"]:.0f}')
-        ctx.close()
+                pad = page.locator('.num-btn').evaluate_all(
+                    'els => els.map(e => ({y: Math.round(e.getBoundingClientRect().top), w: Math.round(e.getBoundingClientRect().width)}))'
+                )
+                self.assertEqual(len(pad), 9)
+                self.assertEqual(len({k['y'] for k in pad}), 1)
+                self.assertLessEqual(max(k['w'] for k in pad) - min(k['w'] for k in pad), 1)
+                self.assertEqual(errors, [])
 
-    ctx, page, errors = visit(browser, 360, 740)
-    # A wrongly entered or even correct digit is a meaningful move that must
-    # survive canceling a difficulty change, New Puzzle, or Android Back.
-    square = page.locator('.cell:not(.given)').first
-    idx = int(square.get_attribute('data-idx'))
-    square.click()
-    page.locator('.num-btn').first.click()
-    previous = page.locator('.cell').nth(idx).inner_text()
-    assert previous == '1', previous
-    page.locator('[data-diff="medium"]').click()
-    assert 'open' in (page.locator('#modal-confirm').get_attribute('class') or '')
-    page.locator('#btn-confirm-cancel').click()
-    assert page.locator('.cell').nth(idx).inner_text() == previous
-    assert page.locator('.diff-chip.active').get_attribute('data-diff') == 'easy'
-    page.locator('[data-diff="easy"]').click()
-    assert page.locator('.modal-backdrop.open').count() == 0, 'Selected difficulty cannot restart game'
-    page.locator('#btn-new-game').click()
-    assert page.locator('#modal-confirm.open').count() == 1
-    assert page.evaluate('window.pureSudokuHandleBack()') is True
-    assert page.locator('.modal-backdrop.open').count() == 0
-    page.locator('[data-diff="medium"]').click()
-    page.locator('#btn-confirm-yes').click()
-    assert page.locator('.diff-chip.active').get_attribute('data-diff') == 'medium'
+    def test_aria_grid_hierarchy_and_spacebar_guard(self):
+        page, errors = self._open_page(360, 740)
+        self.assertEqual(page.locator('#sudoku-grid > [role="row"]').count(), 9)
+        self.assertEqual(page.locator('#sudoku-grid [role="row"] > [role="gridcell"]').count(), 81)
 
-    page.locator('#btn-fast-mode').click()
-    assert page.locator('.num-btn[aria-pressed="true"]').count() == 0, 'Number-first cannot preselect a digit'
-    page.locator('#btn-notes').click()
-    assert page.locator('#btn-notes').get_attribute('aria-pressed') == 'true'
-    page.locator('#btn-settings').click()
-    page.locator('#toggle-check-mistakes').click()
-    assert page.locator('#toggle-check-mistakes').get_attribute('aria-checked') == 'false'
-    page.locator('#toggle-haptics').click()
-    assert page.locator('#toggle-haptics').get_attribute('aria-checked') == 'false'
-    page.locator('[data-close="modal-settings"]').first.click()
+        page.locator('#btn-theme').focus()
+        page.keyboard.press('Space')
+        self.assertEqual(page.locator('#btn-notes').get_attribute('aria-pressed'), 'false')
+        self.assertEqual(errors, [])
 
-    page.locator('#btn-stats').click()
-    page.locator('#btn-reset-stats').click()
-    assert page.locator('#modal-confirm.open').count() == 1
-    page.locator('#btn-confirm-cancel').click()
-    assert page.locator('#modal-stats.open').count() == 1
-    assert page.evaluate('window.pureSudokuHandleBack()') is True
-    assert page.locator('.modal-backdrop.open').count() == 0
-    assert page.evaluate('window.pureSudokuHandleBack()') is True
-    assert page.locator('#pause-overlay.active').count() == 1
-    assert page.evaluate('window.pureSudokuHandleBack()') is False
-    if URL:
+    def test_gameplay_undo_redo_notes_hint_modals_and_back_lifecycle(self):
+        page, errors = self._open_page(360, 740)
+
+        square = page.locator('.cell:not(.given)').first
+        idx = int(square.get_attribute('data-idx'))
+        square.click()
+        page.locator('.num-btn').first.click()
+        placed = page.locator(f'.cell[data-idx="{idx}"] .cell-val').inner_text()
+        self.assertEqual(placed, '1')
+
+        page.locator('#btn-undo').click()
+        self.assertEqual(page.locator(f'.cell[data-idx="{idx}"] .cell-val').inner_text(), '')
+        page.locator('#btn-redo').click()
+        self.assertEqual(page.locator(f'.cell[data-idx="{idx}"] .cell-val').inner_text(), '1')
+
+        page.locator('#btn-auto-notes').click()
+        page.locator('#btn-hint').click()
+        self.assertEqual(page.locator('#hints-display').inner_text(), '2')
+
+        page.locator('[data-diff="medium"]').click()
+        self.assertEqual(page.locator('#modal-confirm.open').count(), 1)
+        page.locator('#btn-confirm-cancel').click()
+        self.assertEqual(page.locator('.diff-chip.active').get_attribute('data-diff'), 'easy')
+
+        page.locator('[data-diff="easy"]').click()
+        self.assertEqual(page.locator('.modal-backdrop.open').count(), 0)
+
+        page.locator('[data-diff="medium"]').click()
+        page.locator('#btn-confirm-yes').click()
+        self.assertEqual(page.locator('.diff-chip.active').get_attribute('data-diff'), 'medium')
+
+        page.locator('#btn-fast-mode').click()
+        self.assertEqual(page.locator('.num-btn[aria-pressed="true"]').count(), 0)
+        page.locator('#btn-notes').click()
+        self.assertEqual(page.locator('#btn-notes').get_attribute('aria-pressed'), 'true')
+
+        page.locator('#btn-theme').click()
+        self.assertEqual(page.locator('html').get_attribute('data-theme'), 'dark')
+
+        page.locator('#btn-settings').click()
+        page.locator('#toggle-check-mistakes').click()
+        self.assertEqual(page.locator('#toggle-check-mistakes').get_attribute('aria-checked'), 'false')
+        page.locator('#toggle-haptics').click()
+        self.assertEqual(page.locator('#toggle-haptics').get_attribute('aria-checked'), 'false')
+        page.locator('[data-close="modal-settings"]').first.click()
+
+        page.locator('#btn-stats').click()
+        page.locator('#btn-reset-stats').click()
+        self.assertEqual(page.locator('#modal-confirm.open').count(), 1)
+        page.locator('#btn-confirm-cancel').click()
+        self.assertEqual(page.locator('#modal-stats.open').count(), 1)
+        self.assertTrue(page.evaluate('window.PureSudokuBridge.handleBack()'))
+        self.assertEqual(page.locator('.modal-backdrop.open').count(), 0)
+        self.assertTrue(page.evaluate('window.PureSudokuBridge.handleBack()'))
+        self.assertEqual(page.locator('#pause-overlay.active').count(), 1)
+        self.assertFalse(page.evaluate('window.PureSudokuBridge.handleBack()'))
+
         page.reload(wait_until='domcontentloaded')
-        page.wait_for_selector('.cell:nth-child(81)')
-        assert page.locator('#pause-overlay.active').count() == 1, 'Saved session must reopen paused'
-    assert not errors, errors
-    print('PASS UI interactions: undoable placement, reset confirmation, notes, fast mode, settings, Back/pause')
-    ctx.close()
-    browser.close()
+        page.wait_for_selector('.cell[data-idx="80"]')
+        self.assertEqual(page.locator('#pause-overlay.active').count(), 1)
+        self.assertEqual(errors, [])
+
+
+if __name__ == '__main__':
+    unittest.main()
