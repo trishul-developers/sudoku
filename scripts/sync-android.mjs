@@ -1,9 +1,16 @@
 import { cpSync, mkdirSync, rmSync } from 'node:fs';
+import { dirname, relative, resolve } from 'node:path';
 import { fileURLToPath } from 'node:url';
-import { dirname, resolve } from 'node:path';
+
 const root = resolve(dirname(fileURLToPath(import.meta.url)), '..');
+const src = resolve(root, 'www');
 const target = resolve(root, 'android/app/src/main/assets');
-rmSync(target, {recursive: true, force: true});
-mkdirSync(target, {recursive: true});
-cpSync(resolve(root, 'www'), target, {recursive: true});
-console.log('Synchronized Pure Sudoku PWA into Android assets.');
+const excluded = new Set(['sw.js', 'manifest.webmanifest']);
+
+rmSync(target, { recursive: true, force: true });
+mkdirSync(target, { recursive: true });
+cpSync(src, target, {
+  recursive: true,
+  filter: (path) => !excluded.has(relative(src, path))
+});
+console.log('Synchronized Pure Sudoku web assets into android/app/src/main/assets (excluding PWA-only files).');

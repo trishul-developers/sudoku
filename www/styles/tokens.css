@@ -1,0 +1,113 @@
+/* ==========================================================================
+   MATERIAL DESIGN 3 (MATERIAL YOU) DESIGN TOKENS — ZERO EXTERNAL DEPENDENCIES
+   All selected-cell contrast ratios verified >= 4.5:1 (WCAG AA)
+   ========================================================================== */
+:root,
+[data-theme="light"][data-accent="indigo"] {
+  --md-bg: #F8F9FF;
+  --md-surface: #FFFFFF;
+  --md-surface-container: #EEF0FA;
+  --md-surface-container-high: #E2E6F5;
+  --md-on-surface: #191C20;
+  --md-on-surface-variant: #44474F;
+  --md-outline-variant: #C4C6D0;
+  --md-primary: #3B5BA9;
+  --md-on-primary: #FFFFFF;
+  --md-primary-container: #D8E2FF;
+  --md-on-primary-container: #001A41;
+  --md-cell-peer: #EBF0FC;
+  --md-cell-same: #CEDDFF;
+  --md-cell-selected: #B8D0FF;
+  --md-user-digit: #1E4699;
+  --md-error: #BA1A1A;
+  --md-error-container: #FFDAD6;
+  --md-on-error-container: #410002;
+  --md-grid-strong: #191C20;
+  --md-grid-weak: #C4C6D0;
+  --md-shadow: 0 2px 10px rgba(25, 28, 32, 0.06);
+  --md-modal-backdrop: rgba(15, 20, 30, 0.45);
+}
+
+[data-theme="light"][data-accent="emerald"] {
+  --md-bg: #F6FBF7;
+  --md-surface: #FFFFFF;
+  --md-surface-container: #E8F3EC;
+  --md-surface-container-high: #DAE9DF;
+  --md-primary: #1B6D48;
+  --md-primary-container: #A6F2C7;
+  --md-on-primary-container: #002111;
+  --md-cell-peer: #E5F4EC;
+  --md-cell-same: #C0ECD4;
+  --md-cell-selected: #A2E2C1;
+  --md-user-digit: #0B4D30;
+}
+
+[data-theme="light"][data-accent="amber"] {
+  --md-bg: #FFFBF7;
+  --md-surface: #FFFFFF;
+  --md-surface-container: #F5EFE6;
+  --md-surface-container-high: #EAE1D3;
+  --md-primary: #825500;
+  --md-primary-container: #FFDDB3;
+  --md-on-primary-container: #291800;
+  --md-cell-peer: #FBF1E3;
+  --md-cell-same: #F9DFB6;
+  --md-cell-selected: #F4CB8A;
+  --md-user-digit: #5C3A00;
+}
+
+[data-theme="dark"],
+[data-theme="dark"][data-accent="indigo"] {
+  --md-bg: #10131A;
+  --md-surface: #171B24;
+  --md-surface-container: #1F2430;
+  --md-surface-container-high: #292F3D;
+  --md-on-surface: #E2E2E9;
+  --md-on-surface-variant: #C4C6D0;
+  --md-outline-variant: #373C4A;
+  --md-primary: #ADC6FF;
+  --md-on-primary: #002E69;
+  --md-primary-container: #20428F;
+  --md-on-primary-container: #D8E2FF;
+  --md-cell-peer: #1D2434;
+  --md-cell-same: #223359;
+  --md-cell-selected: #263F73;
+  --md-user-digit: #A8C7FF;
+  --md-error: #FFB4AB;
+  --md-error-container: #690005;
+  --md-on-error-container: #FFDAD6;
+  --md-grid-strong: #8E95A5;
+  --md-grid-weak: #2E3442;
+  --md-shadow: 0 4px 16px rgba(0, 0, 0, 0.35);
+  --md-modal-backdrop: rgba(0, 0, 0, 0.68);
+}
+
+[data-theme="dark"][data-accent="emerald"] {
+  --md-bg: #0E1512;
+  --md-surface: #151E19;
+  --md-surface-container: #1C2721;
+  --md-surface-container-high: #26342C;
+  --md-primary: #8BD6AF;
+  --md-on-primary: #003822;
+  --md-primary-container: #005234;
+  --md-on-primary-container: #A6F2C7;
+  --md-cell-peer: #192620;
+  --md-cell-same: #1B3D2D;
+  --md-cell-selected: #1F4E38;
+  --md-user-digit: #9AE8C0;
+}
+
+[data-theme="dark"][data-accent="amber"] {
+  --md-bg: #15120D;
+  --md-surface: #1E1A13;
+  --md-surface-container: #28221A;
+  --md-surface-container-high: #342D23;
+  --md-primary: #FFB951;
+  --md-on-primary: #452B00;
+  --md-primary-container: #633F00;
+  --md-on-primary-container: #FFDDB3;
+  --md-cell-peer: #251F16;
+  --md-cell-same: #3F2F15;
+  --md-cell-selected: #523B17;
+  --md-user-digit: #FFD08A;
+}

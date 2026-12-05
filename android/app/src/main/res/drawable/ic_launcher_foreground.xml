@@ -1,13 +1,32 @@
-<vector xmlns:android="http://schemas.android.com/apk/res/android" android:width="512dp" android:height="512dp" android:viewportWidth="512" android:viewportHeight="512">
-<path android:fillColor="#3B5BA9" android:pathData="M112,0 H400 Q512,0 512,112 V400 Q512,512 400,512 H112 Q0,512 0,400 V112 Q0,0 112,0 Z"/>
-<path android:fillColor="#00000000" android:strokeColor="#FFFFFF" android:strokeWidth="9" android:pathData="M134,110 H378 Q402,110 402,134 V378 Q402,402 378,402 H134 Q110,402 110,378 V134 Q110,110 134,110 Z M207.333,112 V400 M304.667,112 V400 M112,207.333 H400 M112,304.667 H400"/>
-<path android:fillColor="#00000000" android:strokeColor="#FFFFFF" android:strokeWidth="5" android:strokeLineCap="round" android:pathData="M168.67,136.67 L168.67,156.67 M168.67,158.67 L168.67,180.67"/>
-<path android:fillColor="#00000000" android:strokeColor="#FFFFFF" android:strokeWidth="5" android:strokeLineCap="round" android:pathData="M240.00,134.67 L264.00,134.67 M266.00,136.67 L266.00,156.67 M240.00,157.67 L264.00,157.67 M238.00,158.67 L238.00,180.67 M240.00,182.67 L264.00,182.67"/>
-<path android:fillColor="#00000000" android:strokeColor="#FFFFFF" android:strokeWidth="5" android:strokeLineCap="round" android:pathData="M337.33,134.67 L361.33,134.67 M363.33,136.67 L363.33,156.67 M337.33,157.67 L361.33,157.67 M363.33,158.67 L363.33,180.67 M337.33,182.67 L361.33,182.67"/>
-<path android:fillColor="#00000000" android:strokeColor="#FFFFFF" android:strokeWidth="5" android:strokeLineCap="round" android:pathData="M140.67,234.00 L140.67,254.00 M142.67,255.00 L166.67,255.00 M168.67,234.00 L168.67,254.00 M168.67,256.00 L168.67,278.00"/>
-<path android:fillColor="#00000000" android:strokeColor="#FFFFFF" android:strokeWidth="5" android:strokeLineCap="round" android:pathData="M240.00,232.00 L264.00,232.00 M238.00,234.00 L238.00,254.00 M240.00,255.00 L264.00,255.00 M266.00,256.00 L266.00,278.00 M240.00,280.00 L264.00,280.00"/>
-<path android:fillColor="#00000000" android:strokeColor="#FFFFFF" android:strokeWidth="5" android:strokeLineCap="round" android:pathData="M337.33,232.00 L361.33,232.00 M335.33,234.00 L335.33,254.00 M337.33,255.00 L361.33,255.00 M363.33,256.00 L363.33,278.00 M337.33,280.00 L361.33,280.00 M335.33,256.00 L335.33,278.00"/>
-<path android:fillColor="#00000000" android:strokeColor="#FFFFFF" android:strokeWidth="5" android:strokeLineCap="round" android:pathData="M142.67,329.33 L166.67,329.33 M168.67,331.33 L168.67,351.33 M168.67,353.33 L168.67,375.33"/>
-<path android:fillColor="#00000000" android:strokeColor="#FFFFFF" android:strokeWidth="5" android:strokeLineCap="round" android:pathData="M240.00,329.33 L264.00,329.33 M266.00,331.33 L266.00,351.33 M266.00,353.33 L266.00,375.33 M240.00,377.33 L264.00,377.33 M238.00,353.33 L238.00,375.33 M238.00,331.33 L238.00,351.33 M240.00,352.33 L264.00,352.33"/>
-<path android:fillColor="#00000000" android:strokeColor="#FFFFFF" android:strokeWidth="5" android:strokeLineCap="round" android:pathData="M337.33,329.33 L361.33,329.33 M363.33,331.33 L363.33,351.33 M363.33,353.33 L363.33,375.33 M337.33,377.33 L361.33,377.33 M335.33,331.33 L335.33,351.33 M337.33,352.33 L361.33,352.33"/>
+<?xml version="1.0" encoding="utf-8"?>
+<!-- 108dp adaptive icon foreground; 3x3 Sudoku grid sits within the 66dp center safe zone (24..84). -->
+<vector xmlns:android="http://schemas.android.com/apk/res/android"
+    android:width="108dp"
+    android:height="108dp"
+    android:viewportWidth="108"
+    android:viewportHeight="108">
+    <path
+        android:fillColor="#00000000"
+        android:strokeColor="#FFFFFF"
+        android:strokeWidth="2.2"
+        android:pathData="M31,26 H77 Q82,26 82,31 V77 Q82,82 77,82 H31 Q26,82 26,77 V31 Q26,26 31,26 Z M44.67,26.5 V81.5 M63.33,26.5 V81.5 M26.5,44.67 H81.5 M26.5,63.33 H81.5" />
+    <!-- Digits 1..9 in clean geometric stroke paths -->
+    <path
+        android:fillColor="#00000000"
+        android:strokeColor="#FFFFFF"
+        android:strokeWidth="1.5"
+        android:strokeLineCap="round"
+        android:pathData="M36.3,31.0 L36.3,40.2 M50.5,31.0 H57.5 V35.6 H50.5 V40.2 H57.5 M69.2,31.0 H76.2 V40.2 M69.2,35.6 H76.2 M69.2,40.2 H76.2" />
+    <path
+        android:fillColor="#00000000"
+        android:strokeColor="#FFFFFF"
+        android:strokeWidth="1.5"
+        android:strokeLineCap="round"
+        android:pathData="M31.8,49.6 V54.2 H38.8 M38.8,49.6 V58.8 M57.5,49.6 H50.5 V54.2 H57.5 V58.8 H50.5 M76.2,49.6 H69.2 V58.8 H76.2 V54.2 H69.2" />
+    <path
+        android:fillColor="#00000000"
+        android:strokeColor="#FFFFFF"
+        android:strokeWidth="1.5"
+        android:strokeLineCap="round"
+        android:pathData="M31.8,68.2 H38.8 V77.4 M50.5,68.2 H57.5 V77.4 H50.5 Z M50.5,72.8 H57.5 M69.2,68.2 H76.2 V77.4 H69.2 M69.2,68.2 V72.8 H76.2" />
 </vector>
