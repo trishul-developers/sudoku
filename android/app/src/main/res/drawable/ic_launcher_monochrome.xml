@@ -1,0 +1,19 @@
+<?xml version="1.0" encoding="utf-8"?>
+<!-- Android 13+ Material You themed monochrome adaptive icon layer -->
+<vector xmlns:android="http://schemas.android.com/apk/res/android"
+    android:width="108dp"
+    android:height="108dp"
+    android:viewportWidth="108"
+    android:viewportHeight="108">
+    <path
+        android:fillColor="#00000000"
+        android:strokeColor="#000000"
+        android:strokeWidth="2.4"
+        android:pathData="M31,26 H77 Q82,26 82,31 V77 Q82,82 77,82 H31 Q26,82 26,77 V31 Q26,26 31,26 Z M44.67,26.5 V81.5 M63.33,26.5 V81.5 M26.5,44.67 H81.5 M26.5,63.33 H81.5" />
+    <path
+        android:fillColor="#00000000"
+        android:strokeColor="#000000"
+        android:strokeWidth="1.6"
+        android:strokeLineCap="round"
+        android:pathData="M36.3,31.0 L36.3,40.2 M50.5,31.0 H57.5 V35.6 H50.5 V40.2 H57.5 M69.2,31.0 H76.2 V40.2 M69.2,35.6 H76.2 M69.2,40.2 H76.2 M31.8,49.6 V54.2 H38.8 M38.8,49.6 V58.8 M57.5,49.6 H50.5 V54.2 H57.5 V58.8 H50.5 M76.2,49.6 H69.2 V58.8 H76.2 V54.2 H69.2 M31.8,68.2 H38.8 V77.4 M50.5,68.2 H57.5 V77.4 H50.5 Z M50.5,72.8 H57.5 M69.2,68.2 H76.2 V77.4 H69.2 M69.2,68.2 V72.8 H76.2" />
+</vector>

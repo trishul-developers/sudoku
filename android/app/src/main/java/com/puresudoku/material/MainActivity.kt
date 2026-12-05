@@ -2,34 +2,83 @@ package com.puresudoku.material
 
 import android.annotation.SuppressLint
 import android.app.Activity
+import android.content.Context
+import android.content.res.Configuration
 import android.graphics.Color
 import android.os.Build
 import android.os.Bundle
 import android.view.HapticFeedbackConstants
 import android.view.View
+import android.view.ViewGroup
 import android.view.WindowInsets
 import android.view.WindowInsetsController
-import android.window.OnBackInvokedCallback
-import android.window.OnBackInvokedDispatcher
-import android.widget.FrameLayout
 import android.webkit.JavascriptInterface
+import android.webkit.RenderProcessGoneDetail
 import android.webkit.WebResourceRequest
+import android.webkit.WebResourceResponse
 import android.webkit.WebSettings
 import android.webkit.WebView
 import android.webkit.WebViewClient
+import android.widget.FrameLayout
+import android.window.OnBackInvokedCallback
+import android.window.OnBackInvokedDispatcher
+import java.io.ByteArrayInputStream
+import java.lang.ref.WeakReference
 
 /** Offline, permission-free wrapper for Pure Sudoku. The WebView never loads the network. */
 class MainActivity : Activity() {
 
+    private lateinit var root: FrameLayout
     private lateinit var webView: WebView
     private var backCallback: OnBackInvokedCallback? = null
+    private var backCallbackRegistered = false
+
+    companion object {
+        private const val PREFS_NAME = "pure_sudoku_prefs"
+        private const val KEY_THEME = "theme"
+        private const val ASSET_HOST = "appassets.androidplatform.net"
+        private const val ASSET_PREFIX = "/assets/"
+        private const val ENTRY_URL = "https://$ASSET_HOST${ASSET_PREFIX}index.html"
+    }
 
     @SuppressLint("SetJavaScriptEnabled")
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
 
-        webView = WebView(this).apply {
-            setBackgroundColor(Color.parseColor("#F8F9FF"))
+        val initialTheme = resolveInitialTheme()
+        val initialBg = themeBackgroundColor(initialTheme)
+
+        root = FrameLayout(this).apply {
+            setBackgroundColor(initialBg)
+        }
+        webView = createConfiguredWebView(initialBg)
+        root.addView(webView, FrameLayout.LayoutParams(-1, -1))
+
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.R) {
+            window.setDecorFitsSystemWindows(false)
+            root.setOnApplyWindowInsetsListener { view, insets ->
+                val safe = insets.getInsets(WindowInsets.Type.systemBars() or WindowInsets.Type.displayCutout())
+                view.setPadding(safe.left, safe.top, safe.right, safe.bottom)
+                WindowInsets.CONSUMED
+            }
+        } else {
+            @Suppress("DEPRECATION")
+            root.fitsSystemWindows = true
+        }
+
+        setContentView(root)
+        applySystemBarTheme(initialTheme)
+
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
+            backCallback = OnBackInvokedCallback { handleBackFromAndroid() }
+            setBackInterceptEnabled(true)
+        }
+    }
+
+    @SuppressLint("SetJavaScriptEnabled")
+    private fun createConfiguredWebView(initialBg: Int): WebView {
+        return WebView(this).apply {
+            setBackgroundColor(initialBg)
             isVerticalScrollBarEnabled = false
             isHorizontalScrollBarEnabled = false
             overScrollMode = View.OVER_SCROLL_NEVER
@@ -39,70 +88,173 @@ class MainActivity : Activity() {
                 domStorageEnabled = true
                 databaseEnabled = false
                 cacheMode = WebSettings.LOAD_NO_CACHE
-                allowFileAccess = true // Only bundled file:///android_asset/index.html is loaded.
+                allowFileAccess = false
                 allowContentAccess = false
+                @Suppress("DEPRECATION")
+                allowFileAccessFromFileURLs = false
+                @Suppress("DEPRECATION")
+                allowUniversalAccessFromFileURLs = false
+                mixedContentMode = WebSettings.MIXED_CONTENT_NEVER_ALLOW
                 blockNetworkImage = true
                 blockNetworkLoads = true
                 setSupportZoom(false)
                 builtInZoomControls = false
                 displayZoomControls = false
-                mediaPlaybackRequiresUserGesture = false
             }
 
-            addJavascriptInterface(AndroidBridge(this), "AndroidBridge")
+            addJavascriptInterface(AndroidBridge(this@MainActivity, this), "AndroidBridge")
 
             webViewClient = object : WebViewClient() {
                 override fun shouldOverrideUrlLoading(view: WebView?, request: WebResourceRequest?): Boolean {
-                    // Never permit a WebView navigation outside our bundled application.
+                    // Never permit WebView navigation outside our bundled offline application.
+                    return true
+                }
+
+                override fun shouldInterceptRequest(
+                    view: WebView?,
+                    request: WebResourceRequest?
+                ): WebResourceResponse {
+                    val uri = request?.url
+                    if (uri == null || uri.scheme != "https" || uri.host != ASSET_HOST) {
+                        return forbiddenResponse()
+                    }
+                    val path = uri.path ?: return forbiddenResponse()
+                    if (!path.startsWith(ASSET_PREFIX)) return forbiddenResponse()
+                    val assetPath = path.removePrefix(ASSET_PREFIX).ifEmpty { "index.html" }
+                    if (assetPath.contains("..")) return forbiddenResponse()
+
+                    return try {
+                        val stream = assets.open(assetPath)
+                        WebResourceResponse(mimeTypeFor(assetPath), "UTF-8", stream)
+                    } catch (_: Exception) {
+                        WebResourceResponse(
+                            "text/plain",
+                            "UTF-8",
+                            404,
+                            "Not Found",
+                            emptyMap(),
+                            ByteArrayInputStream(ByteArray(0))
+                        )
+                    }
+                }
+
+                override fun onRenderProcessGone(
+                    view: WebView?,
+                    detail: RenderProcessGoneDetail?
+                ): Boolean {
+                    // Recover cleanly if the WebView renderer process is killed by the OS.
+                    runOnUiThread {
+                        if (isFinishing || isDestroyed) return@runOnUiThread
+                        val currentTheme = resolveInitialTheme()
+                        val bg = themeBackgroundColor(currentTheme)
+                        detachAndDestroyWebView()
+                        webView = createConfiguredWebView(bg)
+                        root.addView(webView, FrameLayout.LayoutParams(-1, -1))
+                    }
                     return true
                 }
             }
-            loadUrl("file:///android_asset/index.html")
+            loadUrl(ENTRY_URL)
         }
+    }
 
-        // Android 15/16 draw edge-to-edge for targetSdk 35+. Apply actual system
-        // bar and cutout insets to the WebView host; the game canvas remains usable.
-        val root = FrameLayout(this)
-        root.addView(webView, FrameLayout.LayoutParams(-1, -1))
-        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.R) {
-            window.setDecorFitsSystemWindows(false)
-            root.setOnApplyWindowInsetsListener { view, insets ->
-                val safe = insets.getInsets(WindowInsets.Type.systemBars() or WindowInsets.Type.displayCutout())
-                view.setPadding(safe.left, safe.top, safe.right, safe.bottom)
-                insets
+    private fun forbiddenResponse(): WebResourceResponse {
+        return WebResourceResponse(
+            "text/plain",
+            "UTF-8",
+            403,
+            "Forbidden",
+            emptyMap(),
+            ByteArrayInputStream(ByteArray(0))
+        )
+    }
+
+    private fun mimeTypeFor(assetPath: String): String {
+        return when {
+            assetPath.endsWith(".html") -> "text/html"
+            assetPath.endsWith(".js") || assetPath.endsWith(".mjs") -> "text/javascript"
+            assetPath.endsWith(".css") -> "text/css"
+            assetPath.endsWith(".svg") -> "image/svg+xml"
+            assetPath.endsWith(".png") -> "image/png"
+            assetPath.endsWith(".json") -> "application/json"
+            assetPath.endsWith(".webmanifest") -> "application/manifest+json"
+            else -> "application/octet-stream"
+        }
+    }
+
+    private fun resolveInitialTheme(): String {
+        val prefs = getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE)
+        val saved = prefs.getString(KEY_THEME, null)
+        if (saved == "dark" || saved == "light") return saved
+        val nightMask = resources.configuration.uiMode and Configuration.UI_MODE_NIGHT_MASK
+        return if (nightMask == Configuration.UI_MODE_NIGHT_YES) "dark" else "light"
+    }
+
+    private fun themeBackgroundColor(theme: String): Int {
+        return if (theme == "dark") Color.parseColor("#10131A") else Color.parseColor("#F8F9FF")
+    }
+
+    internal fun setBackInterceptEnabled(enabled: Boolean) {
+        if (Build.VERSION.SDK_INT < Build.VERSION_CODES.TIRAMISU) return
+        runOnUiThread {
+            val cb = backCallback ?: return@runOnUiThread
+            if (enabled && !backCallbackRegistered) {
+                onBackInvokedDispatcher.registerOnBackInvokedCallback(
+                    OnBackInvokedDispatcher.PRIORITY_DEFAULT,
+                    cb
+                )
+                backCallbackRegistered = true
+            } else if (!enabled && backCallbackRegistered) {
+                onBackInvokedDispatcher.unregisterOnBackInvokedCallback(cb)
+                backCallbackRegistered = false
             }
-        } else {
-            @Suppress("DEPRECATION")
-            root.fitsSystemWindows = true
-        }
-        setContentView(root)
-        applySystemBarTheme("light")
-
-        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
-            val cb = OnBackInvokedCallback { handleBackFromAndroid() }
-            onBackInvokedDispatcher.registerOnBackInvokedCallback(OnBackInvokedDispatcher.PRIORITY_DEFAULT, cb)
-            backCallback = cb
         }
     }
 
     private fun handleBackFromAndroid() {
-        // Modal -> close, active puzzle -> pause, paused puzzle -> exit.
-        // Do not navigate WebView history, which might include untrusted URLs.
-        webView.evaluateJavascript("window.pureSudokuHandleBack && window.pureSudokuHandleBack()") { result ->
+        // Modal -> close, active puzzle -> pause, paused/game-over -> exit.
+        webView.evaluateJavascript(
+            "(window.PureSudokuBridge && window.PureSudokuBridge.handleBack()) || (window.pureSudokuHandleBack && window.pureSudokuHandleBack())"
+        ) { result ->
             if (result != "true") finish()
         }
     }
 
-    @Deprecated("Android 13+ uses the system OnBackInvokedDispatcher")
+    @Deprecated("Android 13+ uses OnBackInvokedDispatcher when enabled")
     override fun onBackPressed() {
-        if (Build.VERSION.SDK_INT < Build.VERSION_CODES.TIRAMISU) handleBackFromAndroid()
-        else super.onBackPressed()
+        // Invoked on Android < 13 or whenever OnBackInvokedDispatcher is not intercepting.
+        handleBackFromAndroid()
     }
 
-    private fun applySystemBarTheme(theme: String) {
+    override fun onConfigurationChanged(newConfig: Configuration) {
+        super.onConfigurationChanged(newConfig)
+        val prefs = getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE)
+        if (!prefs.contains(KEY_THEME)) {
+            val nightMask = newConfig.uiMode and Configuration.UI_MODE_NIGHT_MASK
+            val theme = if (nightMask == Configuration.UI_MODE_NIGHT_YES) "dark" else "light"
+            applySystemBarTheme(theme)
+            webView.evaluateJavascript(
+                "window.PureSudokuBridge && window.PureSudokuBridge.onSystemThemeChange('$theme')",
+                null
+            )
+        }
+    }
+
+    internal fun applySystemBarTheme(theme: String) {
+        val normalized = if (theme == "dark") "dark" else "light"
+        getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE)
+            .edit()
+            .putString(KEY_THEME, normalized)
+            .apply()
+
         runOnUiThread {
-            val isDark = theme == "dark"
-            val bgColor = if (isDark) Color.parseColor("#10131A") else Color.parseColor("#F8F9FF")
+            val isDark = normalized == "dark"
+            val bgColor = themeBackgroundColor(normalized)
+
+            root.setBackgroundColor(bgColor)
+            webView.setBackgroundColor(bgColor)
+            window.decorView.setBackgroundColor(bgColor)
+
             @Suppress("DEPRECATION")
             window.statusBarColor = bgColor
             @Suppress("DEPRECATION")
@@ -111,12 +263,12 @@ class MainActivity : Activity() {
             if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.R) {
                 val appearance = if (isDark) 0 else (
                     WindowInsetsController.APPEARANCE_LIGHT_STATUS_BARS or
-                    WindowInsetsController.APPEARANCE_LIGHT_NAVIGATION_BARS
-                )
+                        WindowInsetsController.APPEARANCE_LIGHT_NAVIGATION_BARS
+                    )
                 window.insetsController?.setSystemBarsAppearance(
                     appearance,
                     WindowInsetsController.APPEARANCE_LIGHT_STATUS_BARS or
-                    WindowInsetsController.APPEARANCE_LIGHT_NAVIGATION_BARS
+                        WindowInsetsController.APPEARANCE_LIGHT_NAVIGATION_BARS
                 )
             } else {
                 @Suppress("DEPRECATION")
@@ -126,49 +278,89 @@ class MainActivity : Activity() {
                 } else {
                     flags or View.SYSTEM_UI_FLAG_LIGHT_STATUS_BAR
                 }
+                if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
+                    flags = if (isDark) {
+                        flags and View.SYSTEM_UI_FLAG_LIGHT_NAVIGATION_BAR.inv()
+                    } else {
+                        flags or View.SYSTEM_UI_FLAG_LIGHT_NAVIGATION_BAR
+                    }
+                }
                 @Suppress("DEPRECATION")
                 window.decorView.systemUiVisibility = flags
             }
         }
     }
 
-    inner class AndroidBridge(private val hostView: View) {
+    class AndroidBridge(activity: MainActivity, hostView: View) {
+        private val activityRef = WeakReference(activity)
+        private val hostViewRef = WeakReference(hostView)
+
         @JavascriptInterface
         fun haptic(type: String) {
-            hostView.post {
+            val view = hostViewRef.get() ?: return
+            view.post {
                 val feedback = when (type) {
-                    "error" -> HapticFeedbackConstants.LONG_PRESS
-                    "success" -> if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.R) HapticFeedbackConstants.CONFIRM else HapticFeedbackConstants.LONG_PRESS
+                    "error" -> if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.R) {
+                        HapticFeedbackConstants.REJECT
+                    } else {
+                        HapticFeedbackConstants.LONG_PRESS
+                    }
+                    "success" -> if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.R) {
+                        HapticFeedbackConstants.CONFIRM
+                    } else {
+                        HapticFeedbackConstants.LONG_PRESS
+                    }
                     else -> HapticFeedbackConstants.CLOCK_TICK
                 }
-                hostView.performHapticFeedback(feedback)
+                view.performHapticFeedback(feedback)
             }
         }
 
         @JavascriptInterface
-        fun setSystemBarTheme(theme: String) = applySystemBarTheme(theme)
+        fun setSystemBarTheme(theme: String) {
+            activityRef.get()?.applySystemBarTheme(theme)
+        }
+
+        @JavascriptInterface
+        fun setBackInterceptEnabled(enabled: Boolean) {
+            activityRef.get()?.setBackInterceptEnabled(enabled)
+        }
     }
 
     override fun onPause() {
-        // Pause gameplay and save immediately before WebView timers are suspended.
-        webView.evaluateJavascript("window.pureSudokuOnBackground && window.pureSudokuOnBackground()", null)
+        // Flush JS pause & localStorage save while WebView timers are still running.
+        webView.evaluateJavascript(
+            "(window.PureSudokuBridge && window.PureSudokuBridge.onBackground()) || (window.pureSudokuOnBackground && window.pureSudokuOnBackground())",
+            null
+        )
+        super.onPause()
+    }
+
+    override fun onStop() {
         webView.onPause()
         webView.pauseTimers()
-        super.onPause()
+        super.onStop()
     }
 
     override fun onResume() {
         super.onResume()
         webView.onResume()
         webView.resumeTimers()
-        // Deliberately do not auto-resume a puzzle after a phone interruption.
+    }
+
+    private fun detachAndDestroyWebView() {
+        (webView.parent as? ViewGroup)?.removeView(webView)
+        webView.removeJavascriptInterface("AndroidBridge")
+        webView.stopLoading()
+        webView.destroy()
     }
 
     override fun onDestroy() {
-        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU && backCallbackRegistered) {
             backCallback?.let { onBackInvokedDispatcher.unregisterOnBackInvokedCallback(it) }
+            backCallbackRegistered = false
         }
-        webView.destroy()
+        detachAndDestroyWebView()
         super.onDestroy()
     }
 }
