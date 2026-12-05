@@ -1094,9 +1094,13 @@ body {
 
   .play-area {
     display: grid;
-    grid-template-columns: auto minmax(260px, 1fr);
+    grid-template-columns: var(--board-size, 260px) minmax(260px, 1fr);
     align-items: center;
     gap: 14px;
+  }
+
+  .board-wrapper {
+    width: var(--board-size, 260px);
   }
 
   .controls-pane {
