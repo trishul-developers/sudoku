@@ -198,6 +198,28 @@ jobs:
             gh release create "$TAG" dist/*.apk dist/*.aab dist/*.zip dist/SHA256SUMS.txt \
               --verify-tag --generate-notes --title "Pure Sudoku $TAG"
           fi
+      - name: Check PhonePe Appstore API token
+        id: phonepe_check
+        env:
+          PHONEPE_TOKEN: ${{ secrets.PHONEPE_APPSTORE_API_TOKEN }}
+        run: |
+          if [[ -n "$PHONEPE_TOKEN" ]]; then
+            echo "enabled=true" >> "$GITHUB_OUTPUT"
+          else
+            echo "enabled=false" >> "$GITHUB_OUTPUT"
+            echo "PHONEPE_APPSTORE_API_TOKEN not configured; skipping PhonePe Appstore upload."
+          fi
+      - name: Publish signed APK to PhonePe Appstore
+        if: steps.phonepe_check.outputs.enabled == 'true'
+        uses: PhonePe/Indus-Flows@d0b550922eff1366945ffe6137a44609752c6dc4 # v1
+        with:
+          operation_mode: deploy_only
+          file_path: dist/sudoku-${{ env.TAG }}.apk
+          file_type: apk
+          package_name: com.trishul.sudoku
+          api_token: ${{ secrets.PHONEPE_APPSTORE_API_TOKEN }}
+          release_notes: Pure Sudoku ${{ env.TAG }} release
+          keystore_source: none
       - name: Destroy temporary keystore
         if: always()
         run: shred -u "$RUNNER_TEMP/sudoku-release.jks" 2>/dev/null || rm -f "$RUNNER_TEMP/sudoku-release.jks"
