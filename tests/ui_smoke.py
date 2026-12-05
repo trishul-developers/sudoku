@@ -35,7 +35,7 @@ class PureSudokuUiSmokeTest(unittest.TestCase):
         errors = []
         page.on('pageerror', lambda err: errors.append(str(err)))
         page.goto(URL, wait_until='domcontentloaded')
-        page.wait_for_selector('.cell[data-idx="80"]')
+        page.wait_for_selector('#sudoku-grid[data-ready="true"] .cell[data-idx="80"]')
         self.addCleanup(ctx.close)
         return page, errors
 
@@ -77,13 +77,13 @@ class PureSudokuUiSmokeTest(unittest.TestCase):
         idx = int(square.get_attribute('data-idx'))
         square.click()
         page.locator('.num-btn').first.click()
-        placed = page.locator(f'.cell[data-idx="{idx}"] .cell-val').inner_text()
+        placed = page.locator(f'.cell[data-idx="{idx}"] .cell-val').text_content()
         self.assertEqual(placed, '1')
 
         page.locator('#btn-undo').click()
-        self.assertEqual(page.locator(f'.cell[data-idx="{idx}"] .cell-val').inner_text(), '')
+        self.assertEqual(page.locator(f'.cell[data-idx="{idx}"] .cell-val').text_content(), '')
         page.locator('#btn-redo').click()
-        self.assertEqual(page.locator(f'.cell[data-idx="{idx}"] .cell-val').inner_text(), '1')
+        self.assertEqual(page.locator(f'.cell[data-idx="{idx}"] .cell-val').text_content(), '1')
 
         page.locator('#btn-auto-notes').click()
         page.locator('#btn-hint').click()
@@ -99,6 +99,7 @@ class PureSudokuUiSmokeTest(unittest.TestCase):
 
         page.locator('[data-diff="medium"]').click()
         page.locator('#btn-confirm-yes').click()
+        page.wait_for_selector('#sudoku-grid[data-ready="true"]')
         self.assertEqual(page.locator('.diff-chip.active').get_attribute('data-diff'), 'medium')
 
         page.locator('#btn-fast-mode').click()
@@ -128,7 +129,7 @@ class PureSudokuUiSmokeTest(unittest.TestCase):
         self.assertFalse(page.evaluate('window.PureSudokuBridge.handleBack()'))
 
         page.reload(wait_until='domcontentloaded')
-        page.wait_for_selector('.cell[data-idx="80"]')
+        page.wait_for_selector('#sudoku-grid[data-ready="true"] .cell[data-idx="80"]')
         self.assertEqual(page.locator('#pause-overlay.active').count(), 1)
         self.assertEqual(errors, [])
 

@@ -814,8 +814,14 @@ function resetStreakOnAbandon() {
 async function startNewGame(diff = state.difficulty) {
   resetStreakOnAbandon();
   stopTimer();
+  if (dom.grid) dom.grid.dataset.ready = 'false';
 
   state.difficulty = DIFF_KEYS.includes(diff) ? diff : 'easy';
+  for (const chip of dom.diffChips) {
+    const active = chip.dataset.diff === state.difficulty;
+    chip.classList.toggle('active', active);
+    chip.setAttribute('aria-pressed', String(active));
+  }
   setBanner(`Generating ${DIFF_LABELS[state.difficulty]} puzzle…`);
 
   const generated = await generatePuzzleAsync(state.difficulty);
@@ -845,6 +851,7 @@ async function startNewGame(diff = state.difficulty) {
 
   setBanner(`${DIFF_LABELS[state.difficulty]} puzzle ready. Select a cell to begin.`, '', 2500);
   renderBoard(-1);
+  if (dom.grid) dom.grid.dataset.ready = 'true';
   startTimer();
   saveState();
   syncAndroidBackIntercept();
@@ -1345,6 +1352,7 @@ function bootstrap() {
     dom.timerDisplay.textContent = formatTime(state.seconds);
     togglePause(true, { skipSave: true });
     renderBoard(-1);
+    if (dom.grid) dom.grid.dataset.ready = 'true';
   } else {
     const initialDiff = requestedMode && DIFF_KEYS.includes(requestedMode) ? requestedMode : state.difficulty;
     startNewGame(initialDiff);
