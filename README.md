@@ -2,6 +2,8 @@
 
 Pure Sudoku is an offline-first, ad-free Material Design 3 Sudoku PWA and Kotlin Android wrapper with zero external runtime dependencies and zero Android permissions.
 
+> **Need an offline-first PWA, hardened Kotlin Android WebView app, or automated store release pipeline?** I offer fixed-scope engineering sprints and 48-hour fixes: [trishul-dev.com/hire](https://www.trishul-dev.com/hire)
+
 ## Screenshots
 
 | Light Indigo & Smart Hint | Dark Mode & Auto-Notes | Emerald Material 3 Theme | Dark Mode Settings |
@@ -62,6 +64,16 @@ gradle :app:assembleDebug
 - `.github/workflows/verify.yml` runs unit/invariant tests, SemVer downgrade verification, PWA packaging, Android debug APK build + zero-permission verification, and Playwright mobile/landscape/accessibility smoke tests.
 - `.github/workflows/release.yml` triggers on `vX.Y.Z` tags or manual `workflow_dispatch`. It runs a `verify` job (unit tests + Playwright UI smoke) before gating signing and publishing behind the `release` GitHub Environment.
 - Required secrets in the `release` environment: `ANDROID_KEYSTORE_BASE64`, `ANDROID_KEYSTORE_PASSWORD`, `ANDROID_KEY_ALIAS`, `ANDROID_KEY_PASSWORD`.
+
+## Commercial Support & Custom Work
+
+If you're building or shipping an offline-first web or Android product and want hands-on engineering help, I offer fixed-scope sprints and 48-hour fixes:
+
+- **Offline-first PWAs & zero-dependency engines:** Fast, accessible Material 3 interfaces, Web Workers, service worker caching, and client-side solvers or games without framework bloat.
+- **Hardened Kotlin Android WebView wrappers:** Zero-permission offline bundling, `appassets.androidplatform.net` asset allowlisting, edge-to-edge/Predictive Back compliance, and R8/ProGuard release tuning.
+- **Automated mobile CI/CD & store publishing:** Reproducible signed APK/AAB pipelines, Playwright mobile smoke suites, and automated releases to GitHub Releases and PhonePe Appstore.
+
+Book a fixed-scope sprint at [trishul-dev.com/hire](https://www.trishul-dev.com/hire) or email [sumitdhaka@trishul-dev.com](mailto:sumitdhaka@trishul-dev.com).
 
 ## License
 
