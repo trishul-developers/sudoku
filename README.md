@@ -73,7 +73,7 @@ If you're building or shipping an offline-first web or Android product and want 
 - **Hardened Kotlin Android WebView wrappers:** Zero-permission offline bundling, `appassets.androidplatform.net` asset allowlisting, edge-to-edge/Predictive Back compliance, and R8/ProGuard release tuning.
 - **Automated mobile CI/CD & store publishing:** Reproducible signed APK/AAB pipelines, Playwright mobile smoke suites, and automated releases to GitHub Releases and PhonePe Appstore.
 
-Book a fixed-scope sprint at [trishul-dev.com/hire](https://www.trishul-dev.com/hire) or email [sumitdhaka@trishul-dev.com](mailto:sumitdhaka@trishul-dev.com).
+Book a fixed-scope sprint at [trishul-dev.com/hire](https://www.trishul-dev.com/hire) or email [sumit.dhaka@trishul-dev.com](mailto:sumit.dhaka@trishul-dev.com).
 
 ## License
 
