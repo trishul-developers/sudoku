@@ -5,21 +5,30 @@
 import {
   DIFF_KEYS,
   PEERS,
+  UNITS,
   computeConflictMask,
   findSmartHint,
   generatePuzzle,
   getDailyDateKey,
   getValidCandidatesMask,
-  hasConflict
+  hasConflict,
+  isBoardSolved
 } from './engine.js';
 import {
+  cancelScheduledAudio,
+  soundBlocked,
+  soundComplete,
+  soundErase,
   soundError,
+  soundNote,
   soundPlace,
   soundTap,
   soundWin,
   suspendAudio
 } from './audio.js';
 import {
+  MAX_HINTS,
+  MAX_PERSISTED_HISTORY,
   createDefaultSettings,
   createFreshStats,
   loadSavedState,
@@ -34,11 +43,24 @@ const DIFF_LABELS = {
   daily: 'Daily'
 };
 
-const MAX_HISTORY = 100;
+const THEME_BG_COLORS = {
+  light: { indigo: '#F8F9FF', emerald: '#F6FBF7', amber: '#FFFBF7' },
+  dark: { indigo: '#10131A', emerald: '#0E1512', amber: '#15120D' }
+};
+
+const SVG_NS = 'http://www.w3.org/2000/svg';
+const ICON_PATHS = {
+  sun: 'M12 7c-2.76 0-5 2.24-5 5s2.24 5 5 5 5-2.24 5-5-2.24-5-5-5zM2 13h2c.55 0 1-.45 1-1s-.45-1-1-1H2c-.55 0-1 .45-1 1s.45 1 1 1zm18 0h2c.55 0 1-.45 1-1s-.45-1-1-1h-2c-.55 0-1 .45-1 1s.45 1 1 1zM11 2v2c0 .55.45 1 1 1s1-.45 1-1V2c0-.55-.45-1-1-1s-1 .45-1 1zm0 18v2c0 .55.45 1 1 1s1-.45 1-1v-2c0-.55-.45-1-1-1s-1 .45-1 1zM5.99 4.58a.996.996 0 0 0-1.41 0 .996.996 0 0 0 0 1.41l1.06 1.06c.39.39 1.03.39 1.41 0s.39-1.03 0-1.41L5.99 4.58zm12.37 12.37a.996.996 0 0 0-1.41 0 .996.996 0 0 0 0 1.41l1.06 1.06c.39.39 1.03.39 1.41 0a.996.996 0 0 0 0-1.41l-1.06-1.06zm1.06-10.96a.996.996 0 0 0 0-1.41.996.996 0 0 0-1.41 0l-1.06 1.06c-.39.39-.39 1.03 0 1.41s1.03.39 1.41 0l1.06-1.06zM7.05 18.36a.996.996 0 0 0 0-1.41.996.996 0 0 0-1.41 0l-1.06 1.06c-.39.39-.39 1.03 0 1.41s1.03.39 1.41 0l1.06-1.06z',
+  moon: 'M12 3a9 9 0 1 0 9 9c0-.46-.04-.92-.1-1.36a5.389 5.389 0 0 1-4.4 2.26 5.403 5.403 0 0 1-3.14-9.8c-.44-.06-.9-.1-1.36-.1z',
+  play: 'M8 5v14l11-7z',
+  pause: 'M6 19h4V5H6v14zm8-14v14h4V5h-4z'
+};
+
 const prefersDarkQuery = window.matchMedia ? window.matchMedia('(prefers-color-scheme: dark)') : null;
 
 const state = {
   difficulty: 'easy',
+  dailyDateKey: null,
   givens: new Array(81).fill(0),
   board: new Array(81).fill(0),
   solution: new Array(81).fill(0),
@@ -48,14 +70,16 @@ const state = {
   fastMode: false,
   fastDigit: null,
   mistakes: 0,
-  hintsLeft: 3,
+  hintsLeft: MAX_HINTS,
   seconds: 0,
   paused: false,
   gameOver: false,
   hasMadeMove: false,
+  unrankedContinue: false,
   statsFilter: 'all',
   history: [],
   redoStack: [],
+  savedSlots: { standard: null, daily: null },
   settings: createDefaultSettings(Boolean(prefersDarkQuery && prefersDarkQuery.matches)),
   stats: createFreshStats()
 };
@@ -66,11 +90,14 @@ const numBtns = [];
 const modalStack = [];
 let confirmAction = null;
 let hintTargetIdx = -1;
+let pendingHint = null;
 let bannerTimeout = null;
 let autosaveTimeout = null;
+let isGenerating = false;
+let gameGenSeq = 0;
 
-let timerRafOrInterval = null;
-let timerAnchorMs = null;
+let timerInterval = null;
+let timerAnchorPerfMs = null;
 let timerBaseSeconds = 0;
 let lastSavedSecond = 0;
 
@@ -80,6 +107,13 @@ let lastBoardSquare = 0;
 let puzzleWorker = null;
 let workerReqId = 0;
 const pendingWorkerJobs = new Map();
+
+function setSvgIcon(svgEl, pathData) {
+  if (!svgEl) return;
+  const path = document.createElementNS(SVG_NS, 'path');
+  path.setAttribute('d', pathData);
+  svgEl.replaceChildren(path);
+}
 
 function initWorker() {
   if (typeof Worker === 'undefined') return;
@@ -103,8 +137,7 @@ function initWorker() {
   }
 }
 
-function generatePuzzleAsync(difficulty) {
-  const dateKey = difficulty === 'daily' ? getDailyDateKey() : undefined;
+function generatePuzzleAsync(difficulty, dateKey) {
   if (!puzzleWorker) {
     return Promise.resolve(generatePuzzle(difficulty, { dateKey }));
   }
@@ -153,9 +186,12 @@ function formatTime(sec) {
   return `${String(m).padStart(2, '0')}:${String(s).padStart(2, '0')}`;
 }
 
-function setBanner(msg, type = '', durationMs = 0) {
+function setBanner(msg, type = '', durationMs = 0, { keepUpdateBtn = false } = {}) {
   if (!dom.infoBanner || !dom.infoBannerText) return;
   clearTimeout(bannerTimeout);
+  if (!keepUpdateBtn && dom.btnSwUpdate) {
+    dom.btnSwUpdate.hidden = true;
+  }
   dom.infoBannerText.textContent = msg;
   dom.infoBanner.className = 'info-banner' + (type ? ` ${type}` : '');
   if (durationMs > 0) {
@@ -165,7 +201,37 @@ function setBanner(msg, type = '', durationMs = 0) {
   }
 }
 
+function clearPendingHint() {
+  if (!pendingHint) return;
+  pendingHint = null;
+  if (dom.hintLabel) dom.hintLabel.textContent = 'Hint';
+  if (dom.btnHint) dom.btnHint.classList.remove('active');
+}
+
+function snapshotCurrentSlot() {
+  if (state.gameOver) return null;
+  return {
+    difficulty: state.difficulty,
+    dateKey: state.dailyDateKey,
+    givens: state.givens.slice(),
+    board: state.board.slice(),
+    solution: state.solution.slice(),
+    notes: state.notes.slice(),
+    mistakes: state.mistakes,
+    hintsLeft: state.hintsLeft,
+    seconds: state.seconds,
+    hasMadeMove: state.hasMadeMove,
+    notesMode: state.notesMode,
+    unrankedContinue: state.unrankedContinue,
+    selectedIdx: state.selectedIdx,
+    history: state.history.slice(-MAX_PERSISTED_HISTORY),
+    redoStack: state.redoStack.slice(-MAX_PERSISTED_HISTORY)
+  };
+}
+
 function saveState() {
+  const slotKey = state.difficulty === 'daily' ? 'daily' : 'standard';
+  state.savedSlots[slotKey] = snapshotCurrentSlot();
   return persistState(window.localStorage, state);
 }
 
@@ -187,38 +253,37 @@ function notifySettingsSaved(saved) {
 
 function applyThemeAndAccent() {
   const html = document.documentElement;
-  html.setAttribute('data-theme', state.settings.theme);
-  html.setAttribute('data-accent', state.settings.accent);
+  const theme = state.settings.theme;
+  const accent = state.settings.accent;
+  html.setAttribute('data-theme', theme);
+  html.setAttribute('data-accent', accent);
 
-  const isDark = state.settings.theme === 'dark';
-  const themeColor = isDark ? '#10131A' : '#F8F9FF';
+  const isDark = theme === 'dark';
+  const themeColor = (THEME_BG_COLORS[theme] && THEME_BG_COLORS[theme][accent]) || (isDark ? '#10131A' : '#F8F9FF');
   if (dom.metaThemeColor) dom.metaThemeColor.setAttribute('content', themeColor);
   if (dom.metaAppleStatus) dom.metaAppleStatus.setAttribute('content', isDark ? 'black-translucent' : 'default');
 
-  if (dom.iconTheme) {
-    dom.iconTheme.innerHTML = isDark
-      ? '<path d="M12 7c-2.76 0-5 2.24-5 5s2.24 5 5 5 5-2.24 5-5-2.24-5-5-5zM2 13h2c.55 0 1-.45 1-1s-.45-1-1-1H2c-.55 0-1 .45-1 1s.45 1 1 1zm18 0h2c.55 0 1-.45 1-1s-.45-1-1-1h-2c-.55 0-1 .45-1 1s.45 1 1 1zM11 2v2c0 .55.45 1 1 1s1-.45 1-1V2c0-.55-.45-1-1-1s-1 .45-1 1zm0 18v2c0 .55.45 1 1 1s1-.45 1-1v-2c0-.55-.45-1-1-1s-1 .45-1 1zM5.99 4.58a.996.996 0 0 0-1.41 0 .996.996 0 0 0 0 1.41l1.06 1.06c.39.39 1.03.39 1.41 0s.39-1.03 0-1.41L5.99 4.58zm12.37 12.37a.996.996 0 0 0-1.41 0 .996.996 0 0 0 0 1.41l1.06 1.06c.39.39 1.03.39 1.41 0a.996.996 0 0 0 0-1.41l-1.06-1.06zm1.06-10.96a.996.996 0 0 0 0-1.41.996.996 0 0 0-1.41 0l-1.06 1.06c-.39.39-.39 1.03 0 1.41s1.03.39 1.41 0l1.06-1.06zM7.05 18.36a.996.996 0 0 0 0-1.41.996.996 0 0 0-1.41 0l-1.06 1.06c-.39.39-.39 1.03 0 1.41s1.03.39 1.41 0l1.06-1.06z"/>'
-      : '<path d="M12 3a9 9 0 1 0 9 9c0-.46-.04-.92-.1-1.36a5.389 5.389 0 0 1-4.4 2.26 5.403 5.403 0 0 1-3.14-9.8c-.44-.06-.9-.1-1.36-.1z"/>';
-  }
+  setSvgIcon(dom.iconTheme, isDark ? ICON_PATHS.sun : ICON_PATHS.moon);
 
   for (const btn of dom.accentSwatches) {
-    btn.classList.toggle('active', btn.dataset.accentPick === state.settings.accent);
+    btn.classList.toggle('active', btn.dataset.accentPick === accent);
   }
 
   try {
     if (window.AndroidBridge && typeof window.AndroidBridge.setSystemBarTheme === 'function') {
-      window.AndroidBridge.setSystemBarTheme(state.settings.theme);
+      window.AndroidBridge.setSystemBarTheme(theme);
     }
   } catch (_) {}
 }
 
 function syncSettingsSwitches() {
   const map = [
-    [dom.toggleMistakeLimit, state.settings.mistakeLimit],
     [dom.toggleCheckMistakes, state.settings.checkMistakes],
+    [dom.toggleMistakeLimit, state.settings.mistakeLimit],
     [dom.toggleHighlightSame, state.settings.highlightSame],
     [dom.toggleHighlightPeers, state.settings.highlightPeers],
     [dom.toggleAutoPrune, state.settings.autoPruneNotes],
+    [dom.toggleShowTimer, state.settings.showTimer],
     [dom.toggleSound, state.settings.sound],
     [dom.toggleHaptics, state.settings.haptics]
   ];
@@ -227,21 +292,27 @@ function syncSettingsSwitches() {
     el.classList.toggle('on', val);
     el.setAttribute('aria-checked', String(val));
   }
+  const limitDisabled = !state.settings.checkMistakes;
+  if (dom.toggleMistakeLimit) dom.toggleMistakeLimit.disabled = limitDisabled;
+  if (dom.rowMistakeLimit) dom.rowMistakeLimit.classList.toggle('disabled', limitDisabled);
 }
 
 function cacheDOM() {
   dom.appShell = document.getElementById('app-shell');
   dom.grid = document.getElementById('sudoku-grid');
   dom.numpad = document.getElementById('numpad');
+  dom.timerPill = document.getElementById('timer-pill');
   dom.timerDisplay = document.getElementById('timer-display');
   dom.mistakesDisplay = document.getElementById('mistakes-display');
   dom.hintsDisplay = document.getElementById('hints-display');
   dom.progressDisplay = document.getElementById('progress-display');
+  dom.progressFill = document.getElementById('progress-fill');
   dom.infoBanner = document.getElementById('info-banner');
   dom.infoBannerText = document.getElementById('info-banner-text');
   dom.btnSwUpdate = document.getElementById('btn-sw-update');
   dom.pauseOverlay = document.getElementById('pause-overlay');
   dom.btnResume = document.getElementById('btn-resume');
+  dom.btnRestartPuzzle = document.getElementById('btn-restart-puzzle');
   dom.btnPause = document.getElementById('btn-pause');
   dom.iconPause = document.getElementById('icon-pause');
   dom.iconTheme = document.getElementById('icon-theme');
@@ -254,16 +325,20 @@ function cacheDOM() {
   dom.notesBadge = document.getElementById('notes-badge');
   dom.btnHint = document.getElementById('btn-hint');
   dom.hintBadge = document.getElementById('hint-badge');
+  dom.hintLabel = document.getElementById('hint-label');
   dom.btnFastMode = document.getElementById('btn-fast-mode');
   dom.btnAutoNotes = document.getElementById('btn-auto-notes');
+  dom.chipDaily = document.getElementById('chip-daily');
   dom.diffChips = Array.from(document.querySelectorAll('.diff-chip'));
   dom.accentSwatches = Array.from(document.querySelectorAll('.accent-swatch'));
   dom.statsFilterChips = Array.from(document.querySelectorAll('.stats-filter-chip'));
+  dom.rowMistakeLimit = document.getElementById('row-mistake-limit');
   dom.toggleMistakeLimit = document.getElementById('toggle-mistake-limit');
   dom.toggleCheckMistakes = document.getElementById('toggle-check-mistakes');
   dom.toggleHighlightSame = document.getElementById('toggle-highlight-same');
   dom.toggleHighlightPeers = document.getElementById('toggle-highlight-peers');
   dom.toggleAutoPrune = document.getElementById('toggle-auto-prune');
+  dom.toggleShowTimer = document.getElementById('toggle-show-timer');
   dom.toggleSound = document.getElementById('toggle-sound');
   dom.toggleHaptics = document.getElementById('toggle-haptics');
   dom.autosaveStatus = document.getElementById('settings-autosave-status');
@@ -287,6 +362,7 @@ function initDOMGrid() {
       cell.dataset.col = String(c);
       cell.setAttribute('role', 'gridcell');
       cell.setAttribute('aria-colindex', String(c + 1));
+      cell.setAttribute('tabindex', idx === 0 ? '0' : '-1');
 
       const valEl = document.createElement('span');
       valEl.className = 'cell-val';
@@ -316,7 +392,8 @@ function initDOMGrid() {
         lastVal: -1,
         lastNotesMask: -1,
         lastHlDigit: -1,
-        lastAria: ''
+        lastAria: '',
+        lastTabIndex: idx === 0 ? '0' : '-1'
       });
     }
     gridFrag.appendChild(rowEl);
@@ -335,10 +412,16 @@ function initDOMGrid() {
     const valSpan = document.createElement('span');
     valSpan.className = 'num-val';
     valSpan.textContent = String(d);
+
+    const remSpan = document.createElement('span');
+    remSpan.className = 'num-rem';
+    remSpan.textContent = '9';
+
     btn.appendChild(valSpan);
+    btn.appendChild(remSpan);
 
     padFrag.appendChild(btn);
-    numBtns.push(btn);
+    numBtns.push({ btn, remSpan });
   }
   dom.numpad.appendChild(padFrag);
 }
@@ -380,12 +463,95 @@ function fitBoardToViewport() {
       .filter((el) => !el.classList.contains('play-area'))
       .reduce((acc, el) => acc + el.getBoundingClientRect().height, 0);
     const remaining = screenHeight - padY - topChromeH - controlsH - playGap - gap * (shell.children.length - 1) - 4;
-    square = Math.floor(Math.min(shell.clientWidth, Math.max(230, remaining)));
+    square = Math.floor(Math.min(shell.clientWidth, Math.max(220, remaining)));
   }
 
   if (square !== lastBoardSquare) {
     lastBoardSquare = square;
     shell.style.setProperty('--board-size', `${square}px`);
+  }
+}
+
+function pulseCellClass(indices, className, durationMs = 460) {
+  for (const i of indices) {
+    const el = cellNodes[i]?.el;
+    if (!el) continue;
+    el.classList.remove(className);
+    void el.offsetWidth;
+    el.classList.add(className);
+  }
+  setTimeout(() => {
+    for (const i of indices) {
+      cellNodes[i]?.el.classList.remove(className);
+    }
+  }, durationMs);
+}
+
+function triggerCompletionCelebration(idx, digit) {
+  const r = Math.floor(idx / 9);
+  const c = idx % 9;
+  const b = Math.floor(r / 3) * 3 + Math.floor(c / 3);
+  const checkUnits = [UNITS[r].cells, UNITS[9 + c].cells, UNITS[18 + b].cells];
+  const completedCells = new Set();
+
+  for (const cells of checkUnits) {
+    let fullValid = true;
+    for (let k = 0; k < 9; k++) {
+      const ci = cells[k];
+      if (state.board[ci] === 0 || (state.settings.checkMistakes && state.board[ci] !== state.solution[ci])) {
+        fullValid = false;
+        break;
+      }
+    }
+    if (fullValid) {
+      for (let k = 0; k < 9; k++) completedCells.add(cells[k]);
+    }
+  }
+
+  let digitMatches = [];
+  for (let i = 0; i < 81; i++) {
+    if (state.board[i] === digit && (!state.settings.checkMistakes || state.board[i] === state.solution[i])) {
+      digitMatches.push(i);
+    }
+  }
+
+  let celebrated = false;
+  if (completedCells.size > 0) {
+    pulseCellClass(completedCells, 'house-complete', 480);
+    celebrated = true;
+  }
+  if (digitMatches.length === 9) {
+    pulseCellClass(digitMatches, 'digit-complete', 360);
+    celebrated = true;
+  }
+  if (celebrated) {
+    soundComplete(state.settings.sound);
+    triggerHaptic('success');
+  }
+}
+
+function triggerWinWave() {
+  for (let i = 0; i < 81; i++) {
+    const r = Math.floor(i / 9);
+    const c = i % 9;
+    const delay = (r + c) * 24;
+    setTimeout(() => {
+      const el = cellNodes[i]?.el;
+      if (!el) return;
+      el.classList.add('win-wave');
+      setTimeout(() => el.classList.remove('win-wave'), 500);
+    }, delay);
+  }
+}
+
+function updateTimerDisplay() {
+  if (!dom.timerDisplay || !dom.timerPill) return;
+  if (state.settings.showTimer) {
+    dom.timerDisplay.textContent = formatTime(state.seconds);
+    dom.timerPill.classList.remove('timer-hidden');
+  } else {
+    dom.timerDisplay.textContent = 'Hidden';
+    dom.timerPill.classList.add('timer-hidden');
   }
 }
 
@@ -400,6 +566,10 @@ function renderBoard(animateIdx = -1) {
     ? state.fastDigit
     : (selIdx >= 0 ? state.board[selIdx] : 0);
 
+  const hintUnitSet = pendingHint && Array.isArray(pendingHint.unitCells)
+    ? new Set(pendingHint.unitCells)
+    : null;
+
   const digitCounts = new Uint8Array(10);
   let filledCorrect = 0;
 
@@ -410,8 +580,11 @@ function renderBoard(animateIdx = -1) {
     const mask = state.notes[i];
 
     if (val >= 1 && val <= 9) {
-      digitCounts[val]++;
-      if (val === state.solution[i]) filledCorrect++;
+      const isRight = val === state.solution[i];
+      if (!state.settings.checkMistakes || isRight) {
+        digitCounts[val]++;
+      }
+      if (isRight) filledCorrect++;
     }
 
     const r = Math.floor(i / 9);
@@ -424,12 +597,14 @@ function renderBoard(animateIdx = -1) {
     const isSame = state.settings.highlightSame && activeDigit > 0 && val === activeDigit && !isSelected;
     const isWrong = val !== 0 && !isGiven && state.settings.checkMistakes && val !== state.solution[i];
     const isConflict = val !== 0 && (conflicts[i] === 1 || isWrong);
-    const isHintTarget = i === hintTargetIdx;
+    const isHintTarget = i === hintTargetIdx || (pendingHint && i === pendingHint.idx);
+    const isHintUnit = Boolean(hintUnitSet && hintUnitSet.has(i) && !isHintTarget);
 
     let cls = 'cell';
     if (isGiven) cls += ' given';
     else if (val !== 0) cls += ' user-val';
     if (isPeer) cls += ' peer';
+    if (isHintUnit) cls += ' hint-unit';
     if (isSame) cls += ' same-digit';
     if (isSelected) cls += ' selected';
     if (isConflict) cls += ' conflict';
@@ -438,6 +613,12 @@ function renderBoard(animateIdx = -1) {
     if (cls !== node.lastClass) {
       node.el.className = cls;
       node.lastClass = cls;
+    }
+
+    const nextTab = isSelected ? '0' : '-1';
+    if (nextTab !== node.lastTabIndex) {
+      node.el.setAttribute('tabindex', nextTab);
+      node.lastTabIndex = nextTab;
     }
 
     const hlDigit = state.settings.highlightSame ? activeDigit : 0;
@@ -503,8 +684,12 @@ function renderBoard(animateIdx = -1) {
     }
   }
 
+  updateTimerDisplay();
+
   if (!state.settings.checkMistakes) {
     dom.mistakesDisplay.textContent = 'Manual';
+  } else if (state.unrankedContinue) {
+    dom.mistakesDisplay.textContent = `${state.mistakes} (∞)`;
   } else {
     dom.mistakesDisplay.textContent = state.settings.mistakeLimit
       ? `${state.mistakes} / 3`
@@ -512,12 +697,20 @@ function renderBoard(animateIdx = -1) {
   }
   dom.hintsDisplay.textContent = String(state.hintsLeft);
   dom.hintBadge.textContent = String(state.hintsLeft);
-  dom.progressDisplay.textContent = `${Math.round((filledCorrect / 81) * 100)}%`;
+
+  const pct = Math.round((filledCorrect / 81) * 100);
+  dom.progressDisplay.textContent = `${pct}%`;
+  if (dom.progressFill) {
+    dom.progressFill.style.width = `${pct}%`;
+  }
 
   dom.btnUndo.disabled = state.history.length === 0 || state.gameOver;
   dom.btnRedo.disabled = state.redoStack.length === 0 || state.gameOver;
   dom.btnErase.disabled = state.gameOver;
   dom.btnHint.disabled = state.hintsLeft <= 0 || state.gameOver;
+  dom.btnHint.classList.toggle('active', Boolean(pendingHint));
+  if (dom.hintLabel) dom.hintLabel.textContent = pendingHint ? 'Apply' : 'Hint';
+
   dom.btnNotes.classList.toggle('active', state.notesMode);
   dom.btnNotes.setAttribute('aria-pressed', String(state.notesMode));
   dom.notesBadge.textContent = state.notesMode ? 'ON' : 'OFF';
@@ -526,20 +719,32 @@ function renderBoard(animateIdx = -1) {
   dom.btnFastMode.classList.toggle('md-btn-tonal', !state.fastMode);
   dom.btnFastMode.firstElementChild.textContent = state.fastMode ? 'Choose Number First' : 'Choose Cell First';
 
+  const todayKey = getDailyDateKey();
+  const dailyDone = state.stats.lastCompletedDailyDate === todayKey;
+  if (dom.chipDaily) dom.chipDaily.classList.toggle('daily-done', dailyDone);
+
   for (const chip of dom.diffChips) {
     const active = chip.dataset.diff === state.difficulty;
     chip.classList.toggle('active', active);
     chip.setAttribute('aria-pressed', String(active));
   }
 
+  // Auto-clear fastDigit if it just reached 9/9
+  if (state.fastMode && state.fastDigit && digitCounts[state.fastDigit] >= 9) {
+    state.fastDigit = null;
+  }
+
   for (let d = 1; d <= 9; d++) {
-    const btn = numBtns[d - 1];
-    const completed = digitCounts[d] >= 9;
+    const { btn, remSpan } = numBtns[d - 1];
+    const remaining = Math.max(0, 9 - digitCounts[d]);
+    const completed = remaining === 0;
     const locked = state.fastMode && state.fastDigit === d;
     btn.classList.toggle('completed', completed);
     btn.classList.toggle('locked-digit', locked);
     btn.setAttribute('aria-pressed', String(locked));
+    btn.setAttribute('aria-label', `Number ${d}, ${remaining} remaining`);
     btn.disabled = state.gameOver;
+    remSpan.textContent = String(remaining);
   }
 }
 
@@ -549,15 +754,21 @@ function pushHistory() {
     notes: state.notes.slice(),
     selectedIdx: state.selectedIdx
   });
-  if (state.history.length > MAX_HISTORY) state.history.shift();
+  if (state.history.length > MAX_PERSISTED_HISTORY) state.history.shift();
   state.redoStack.length = 0;
+}
+
+function isReplayingCompletedDaily() {
+  return state.difficulty === 'daily' && state.stats.lastCompletedDailyDate === (state.dailyDateKey || getDailyDateKey());
 }
 
 function recordFirstMoveIfNeeded() {
   if (!state.hasMadeMove) {
     state.hasMadeMove = true;
-    state.stats.played++;
-    state.stats.byDifficulty[state.difficulty].played++;
+    if (!isReplayingCompletedDaily()) {
+      state.stats.played++;
+      state.stats.byDifficulty[state.difficulty].played++;
+    }
   }
 }
 
@@ -571,20 +782,27 @@ function prunePeerNotes(idx, digit) {
 }
 
 function placeOrNoteInCell(idx, digit) {
-  if (state.gameOver || state.paused || idx < 0 || idx >= 81) return;
+  if (state.gameOver || state.paused || isGenerating || idx < 0 || idx >= 81) return;
   if (state.givens[idx] !== 0) {
-    soundTap(state.settings.sound);
+    soundBlocked(state.settings.sound);
+    pulseCellClass([idx], 'error-shake', 260);
     return;
   }
 
   hintTargetIdx = -1;
+  clearPendingHint();
 
   if (state.notesMode) {
-    if (state.board[idx] !== 0) return;
+    if (state.board[idx] !== 0) {
+      soundBlocked(state.settings.sound);
+      pulseCellClass([idx], 'error-shake', 260);
+      setBanner('Erase the placed digit first to add pencil notes.', '', 1800);
+      return;
+    }
     pushHistory();
     recordFirstMoveIfNeeded();
     state.notes[idx] ^= 1 << (digit - 1);
-    soundTap(state.settings.sound);
+    soundNote(state.settings.sound);
     triggerHaptic('tap');
     renderBoard(-1);
     saveState();
@@ -602,8 +820,9 @@ function placeOrNoteInCell(idx, digit) {
     const incorrect = digit !== state.solution[idx];
     if (incorrect) {
       state.mistakes++;
-      const triggersLoss = state.settings.mistakeLimit && state.mistakes >= 3;
+      const triggersLoss = state.settings.mistakeLimit && !state.unrankedContinue && state.mistakes >= 3;
       triggerHaptic('error');
+      pulseCellClass([idx], 'error-shake', 280);
       setBanner(`Incorrect digit (${digit}) at Row ${Math.floor(idx / 9) + 1}, Col ${(idx % 9) + 1}.`, 'error', 2600);
       if (triggersLoss) {
         renderBoard(idx);
@@ -625,27 +844,32 @@ function placeOrNoteInCell(idx, digit) {
   soundPlace(state.settings.sound);
   triggerHaptic('tap');
   renderBoard(idx);
+  triggerCompletionCelebration(idx, digit);
   saveState();
   checkWinCondition();
 }
 
 function onErase() {
-  if (state.gameOver || state.paused) return;
+  if (state.gameOver || state.paused || isGenerating) return;
   const idx = state.selectedIdx;
-  if (idx < 0 || state.givens[idx] !== 0) return;
+  if (idx < 0 || state.givens[idx] !== 0) {
+    soundBlocked(state.settings.sound);
+    return;
+  }
   if (state.board[idx] === 0 && state.notes[idx] === 0) return;
   pushHistory();
   state.board[idx] = 0;
   state.notes[idx] = 0;
   hintTargetIdx = -1;
-  soundTap(state.settings.sound);
+  clearPendingHint();
+  soundErase(state.settings.sound);
   triggerHaptic('tap');
   renderBoard(-1);
   saveState();
 }
 
 function onUndo() {
-  if (state.gameOver || state.paused || state.history.length === 0) return;
+  if (state.gameOver || state.paused || isGenerating || state.history.length === 0) return;
   state.redoStack.push({
     board: state.board.slice(),
     notes: state.notes.slice(),
@@ -656,6 +880,7 @@ function onUndo() {
   state.notes = snap.notes;
   state.selectedIdx = snap.selectedIdx;
   hintTargetIdx = -1;
+  clearPendingHint();
   soundTap(state.settings.sound);
   triggerHaptic('tap');
   renderBoard(-1);
@@ -663,7 +888,7 @@ function onUndo() {
 }
 
 function onRedo() {
-  if (state.gameOver || state.paused || state.redoStack.length === 0) return;
+  if (state.gameOver || state.paused || isGenerating || state.redoStack.length === 0) return;
   state.history.push({
     board: state.board.slice(),
     notes: state.notes.slice(),
@@ -674,6 +899,7 @@ function onRedo() {
   state.notes = snap.notes;
   state.selectedIdx = snap.selectedIdx;
   hintTargetIdx = -1;
+  clearPendingHint();
   soundTap(state.settings.sound);
   triggerHaptic('tap');
   renderBoard(-1);
@@ -681,17 +907,19 @@ function onRedo() {
 }
 
 function toggleNotesMode() {
-  if (state.gameOver || state.paused) return;
+  if (state.gameOver || state.paused || isGenerating) return;
   state.notesMode = !state.notesMode;
   soundTap(state.settings.sound);
   triggerHaptic('tap');
-  setBanner(state.notesMode ? 'Pencil Notes mode enabled.' : 'Normal number entry enabled.', '', 1800);
+  // Do not wipe an active hint banner when toggling Notes mode
+  if (!pendingHint && hintTargetIdx === -1) {
+    setBanner(state.notesMode ? 'Pencil Notes mode enabled.' : 'Normal number entry enabled.', '', 1800);
+  }
   renderBoard(-1);
   saveState();
 }
 
-function onAutoNotes() {
-  if (state.gameOver || state.paused) return;
+function applyAutoNotes() {
   pushHistory();
   recordFirstMoveIfNeeded();
   let updated = 0;
@@ -701,11 +929,26 @@ function onAutoNotes() {
       updated++;
     }
   }
-  soundTap(state.settings.sound);
+  soundNote(state.settings.sound);
   triggerHaptic('tap');
   setBanner(`Auto-Notes filled candidates for ${updated} empty cells.`, 'highlight', 2500);
   renderBoard(-1);
   saveState();
+}
+
+function onAutoNotes() {
+  if (state.gameOver || state.paused || isGenerating) return;
+  const hasManualNotes = state.notes.some((m, i) => state.board[i] === 0 && m !== 0);
+  if (hasManualNotes) {
+    confirmWithPlayer(
+      'Overwrite existing notes?',
+      'Auto-Notes will replace your current pencil marks on all empty cells with fresh candidates.',
+      applyAutoNotes,
+      'Replace Notes'
+    );
+  } else {
+    applyAutoNotes();
+  }
 }
 
 function commitHint(hint) {
@@ -716,39 +959,52 @@ function commitHint(hint) {
   state.board[hint.idx] = hint.digit;
   state.notes[hint.idx] = 0;
   hintTargetIdx = hint.idx;
+  clearPendingHint();
   prunePeerNotes(hint.idx, hint.digit);
   soundPlace(state.settings.sound);
   triggerHaptic('success');
-  setBanner(hint.message, 'highlight', 5000);
+  setBanner(hint.message, 'highlight');
   renderBoard(hint.idx);
+  triggerCompletionCelebration(hint.idx, hint.digit);
   saveState();
   checkWinCondition();
 }
 
 function onSmartHint() {
-  if (state.gameOver || state.paused) return;
+  if (state.gameOver || state.paused || isGenerating) return;
   if (state.hintsLeft <= 0) {
     setBanner('No hints remaining for this puzzle.', 'error', 2400);
     return;
   }
+
+  // Step 2: if a coaching hint is already previewed, apply it now
+  if (pendingHint) {
+    commitHint(pendingHint);
+    return;
+  }
+
+  // Step 1: highlight the driving unit/cell and show the logical clue without spending a hint yet
   const hint = findSmartHint(state.board, state.solution, state.selectedIdx);
   if (!hint) return;
-  commitHint(hint);
+  pendingHint = hint;
+  state.selectedIdx = hint.idx;
+  soundTap(state.settings.sound);
+  triggerHaptic('tap');
+  setBanner(hint.clueMessage, 'highlight');
+  renderBoard(-1);
 }
 
 function checkWinCondition() {
-  for (let i = 0; i < 81; i++) {
-    if (state.board[i] !== state.solution[i]) return false;
-  }
+  if (!isBoardSolved(state.board, state.solution)) return false;
   endGame(true);
   return true;
 }
 
 function syncElapsedSeconds() {
-  if (timerAnchorMs === null) return;
-  const elapsed = Math.floor((Date.now() - timerAnchorMs) / 1000);
+  if (timerAnchorPerfMs === null) return;
+  const elapsed = Math.floor((performance.now() - timerAnchorPerfMs) / 1000);
   state.seconds = timerBaseSeconds + Math.max(0, elapsed);
-  dom.timerDisplay.textContent = formatTime(state.seconds);
+  updateTimerDisplay();
   if (state.seconds - lastSavedSecond >= 10) {
     lastSavedSecond = state.seconds;
     saveState();
@@ -757,21 +1013,21 @@ function syncElapsedSeconds() {
 
 function startTimer() {
   stopTimer();
-  if (state.paused || state.gameOver || modalStack.length > 0) return;
+  if (state.paused || state.gameOver || isGenerating || modalStack.length > 0) return;
   timerBaseSeconds = state.seconds;
-  timerAnchorMs = Date.now();
+  timerAnchorPerfMs = performance.now();
   lastSavedSecond = state.seconds;
-  timerRafOrInterval = setInterval(syncElapsedSeconds, 500);
+  timerInterval = setInterval(syncElapsedSeconds, 500);
 }
 
 function stopTimer() {
-  if (timerAnchorMs !== null) {
+  if (timerAnchorPerfMs !== null) {
     syncElapsedSeconds();
-    timerAnchorMs = null;
+    timerAnchorPerfMs = null;
   }
-  if (timerRafOrInterval !== null) {
-    clearInterval(timerRafOrInterval);
-    timerRafOrInterval = null;
+  if (timerInterval !== null) {
+    clearInterval(timerInterval);
+    timerInterval = null;
   }
 }
 
@@ -783,16 +1039,16 @@ function togglePause(forcePause = null, { skipSave = false } = {}) {
   }
   state.paused = nextPaused;
   dom.pauseOverlay.classList.toggle('active', state.paused);
-  dom.grid.inert = state.paused;
+  dom.grid.inert = state.paused || isGenerating;
   dom.grid.setAttribute('aria-hidden', String(state.paused));
 
   if (state.paused) {
     stopTimer();
-    dom.iconPause.innerHTML = '<path d="M8 5v14l11-7z"/>';
+    setSvgIcon(dom.iconPause, ICON_PATHS.play);
     dom.btnPause.setAttribute('aria-label', 'Resume Game');
     dom.btnResume.focus({ preventScroll: true });
   } else {
-    dom.iconPause.innerHTML = '<path d="M6 19h4V5H6v14zm8-14v14h4V5h-4z"/>';
+    setSvgIcon(dom.iconPause, ICON_PATHS.pause);
     dom.btnPause.setAttribute('aria-label', 'Pause Game');
     startTimer();
   }
@@ -806,17 +1062,94 @@ function hasActiveProgress() {
 }
 
 function resetStreakOnAbandon() {
-  if (!hasActiveProgress()) return;
+  if (!hasActiveProgress() || isReplayingCompletedDaily()) return;
   state.stats.streak = 0;
   state.stats.byDifficulty[state.difficulty].streak = 0;
 }
 
-async function startNewGame(diff = state.difficulty) {
-  resetStreakOnAbandon();
-  stopTimer();
-  if (dom.grid) dom.grid.dataset.ready = 'false';
+function restoreSlotIntoState(slot) {
+  state.difficulty = slot.difficulty;
+  state.dailyDateKey = slot.dateKey;
+  state.givens = slot.givens.slice();
+  state.board = slot.board.slice();
+  state.solution = slot.solution.slice();
+  state.notes = slot.notes.slice();
+  state.mistakes = slot.mistakes;
+  state.hintsLeft = slot.hintsLeft;
+  state.seconds = slot.seconds;
+  state.hasMadeMove = slot.hasMadeMove;
+  state.notesMode = slot.notesMode;
+  state.unrankedContinue = Boolean(slot.unrankedContinue);
+  state.selectedIdx = slot.selectedIdx;
+  state.history = slot.history.slice();
+  state.redoStack = slot.redoStack.slice();
+  state.gameOver = false;
+  state.fastDigit = null;
+  hintTargetIdx = -1;
+  clearPendingHint();
+}
 
-  state.difficulty = DIFF_KEYS.includes(diff) ? diff : 'easy';
+function restartSamePuzzle() {
+  if (isGenerating) return;
+  cancelScheduledAudio();
+  stopTimer();
+  state.board = state.givens.slice();
+  state.notes = new Array(81).fill(0);
+  state.mistakes = 0;
+  state.hintsLeft = MAX_HINTS;
+  state.seconds = 0;
+  state.gameOver = false;
+  state.paused = false;
+  state.unrankedContinue = false;
+  state.fastDigit = null;
+  state.history = [];
+  state.redoStack = [];
+  hintTargetIdx = -1;
+  clearPendingHint();
+
+  const firstEmpty = state.board.findIndex((v) => v === 0);
+  state.selectedIdx = firstEmpty >= 0 ? firstEmpty : 0;
+
+  dom.pauseOverlay.classList.remove('active');
+  dom.grid.inert = false;
+  dom.grid.setAttribute('aria-hidden', 'false');
+  setSvgIcon(dom.iconPause, ICON_PATHS.pause);
+  setBanner(`${DIFF_LABELS[state.difficulty]} puzzle restarted.`, '', 2200);
+  renderBoard(-1);
+  startTimer();
+  saveState();
+  syncAndroidBackIntercept();
+}
+
+async function startNewGame(diff = state.difficulty, { preserveActiveSlot = false } = {}) {
+  const targetDiff = DIFF_KEYS.includes(diff) ? diff : 'easy';
+  const switchingBetweenDailyAndStandard =
+    (state.difficulty === 'daily') !== (targetDiff === 'daily');
+
+  if (preserveActiveSlot && switchingBetweenDailyAndStandard) {
+    // Save current slot before switching between Daily and Standard without punishing streak
+    const curSlotKey = state.difficulty === 'daily' ? 'daily' : 'standard';
+    state.savedSlots[curSlotKey] = snapshotCurrentSlot();
+  } else {
+    resetStreakOnAbandon();
+  }
+
+  cancelScheduledAudio();
+  stopTimer();
+  clearPendingHint();
+
+  const seq = ++gameGenSeq;
+  isGenerating = true;
+  const wasPaused = state.paused;
+  if (dom.grid) {
+    dom.grid.dataset.ready = 'false';
+    dom.grid.inert = true;
+  }
+
+  state.difficulty = targetDiff;
+  const dateKey = targetDiff === 'daily' ? getDailyDateKey() : null;
+  state.dailyDateKey = dateKey;
+
   for (const chip of dom.diffChips) {
     const active = chip.dataset.diff === state.difficulty;
     chip.classList.toggle('active', active);
@@ -824,17 +1157,20 @@ async function startNewGame(diff = state.difficulty) {
   }
   setBanner(`Generating ${DIFF_LABELS[state.difficulty]} puzzle…`);
 
-  const generated = await generatePuzzleAsync(state.difficulty);
+  const generated = await generatePuzzleAsync(state.difficulty, dateKey || undefined);
+  if (seq !== gameGenSeq) return; // Superseded by a newer startNewGame call
+
+  isGenerating = false;
   state.givens = generated.puzzle.slice();
   state.board = generated.puzzle.slice();
   state.solution = generated.solution.slice();
   state.notes = new Array(81).fill(0);
   state.mistakes = 0;
-  state.hintsLeft = 3;
+  state.hintsLeft = MAX_HINTS;
   state.seconds = 0;
   state.gameOver = false;
   state.hasMadeMove = false;
-  state.paused = false;
+  state.unrankedContinue = false;
   state.fastDigit = null;
   state.history = [];
   state.redoStack = [];
@@ -843,46 +1179,129 @@ async function startNewGame(diff = state.difficulty) {
   const firstEmpty = state.board.findIndex((v) => v === 0);
   state.selectedIdx = firstEmpty >= 0 ? firstEmpty : 0;
 
-  dom.pauseOverlay.classList.remove('active');
-  dom.grid.inert = false;
-  dom.grid.setAttribute('aria-hidden', 'false');
-  dom.iconPause.innerHTML = '<path d="M6 19h4V5H6v14zm8-14v14h4V5h-4z"/>';
-  dom.timerDisplay.textContent = '00:00';
+  // Respect background pause if user backgrounded mid-generation
+  if (document.hidden || wasPaused) {
+    state.paused = true;
+    dom.pauseOverlay.classList.add('active');
+    dom.grid.inert = true;
+    dom.grid.setAttribute('aria-hidden', 'true');
+    setSvgIcon(dom.iconPause, ICON_PATHS.play);
+  } else {
+    state.paused = false;
+    dom.pauseOverlay.classList.remove('active');
+    dom.grid.inert = false;
+    dom.grid.setAttribute('aria-hidden', 'false');
+    setSvgIcon(dom.iconPause, ICON_PATHS.pause);
+  }
 
   setBanner(`${DIFF_LABELS[state.difficulty]} puzzle ready. Select a cell to begin.`, '', 2500);
   renderBoard(-1);
   if (dom.grid) dom.grid.dataset.ready = 'true';
-  startTimer();
+  if (!state.paused) startTimer();
   saveState();
   syncAndroidBackIntercept();
 }
 
 function requestNewGame(diff = state.difficulty) {
+  const targetDiff = DIFF_KEYS.includes(diff) ? diff : 'easy';
+  const switchingToDaily = targetDiff === 'daily' && state.difficulty !== 'daily';
+  const switchingFromDaily = targetDiff !== 'daily' && state.difficulty === 'daily';
+
+  // Seamless dual-slot switching between Daily and Standard without losing progress or streak
+  if (switchingToDaily || switchingFromDaily) {
+    const curKey = state.difficulty === 'daily' ? 'daily' : 'standard';
+    state.savedSlots[curKey] = snapshotCurrentSlot();
+
+    const nextKey = targetDiff === 'daily' ? 'daily' : 'standard';
+    const nextSlot = state.savedSlots[nextKey];
+    const todayKey = getDailyDateKey();
+    const canRestoreNext = nextSlot && (
+      nextKey === 'daily'
+        ? nextSlot.dateKey === todayKey
+        : nextSlot.difficulty === targetDiff
+    );
+
+    if (canRestoreNext) {
+      stopTimer();
+      restoreSlotIntoState(nextSlot);
+      state.paused = false;
+      dom.pauseOverlay.classList.remove('active');
+      dom.grid.inert = false;
+      dom.grid.setAttribute('aria-hidden', 'false');
+      setSvgIcon(dom.iconPause, ICON_PATHS.pause);
+      setBanner(`Resumed your ${DIFF_LABELS[state.difficulty]} puzzle.`, '', 2200);
+      renderBoard(-1);
+      startTimer();
+      saveState();
+      syncAndroidBackIntercept();
+      return;
+    }
+
+    startNewGame(targetDiff, { preserveActiveSlot: true });
+    return;
+  }
+
   if (hasActiveProgress()) {
-    const label = diff === state.difficulty ? 'start a new puzzle' : `switch to ${DIFF_LABELS[diff]}`;
+    const label = targetDiff === state.difficulty ? 'start a new puzzle' : `switch to ${DIFF_LABELS[targetDiff]}`;
+    const streakNote = !isReplayingCompletedDaily() && state.stats.streak > 0
+      ? ` This will also reset your active ${state.stats.streak}-game streak.`
+      : '';
     confirmWithPlayer(
       'Abandon current puzzle?',
-      `You have progress in this puzzle. Do you want to discard it and ${label}?`,
-      () => { startNewGame(diff); }
+      `You have progress in this puzzle. Do you want to discard it and ${label}?${streakNote}`,
+      () => { startNewGame(targetDiff); }
     );
   } else {
-    startNewGame(diff);
+    startNewGame(targetDiff);
   }
+}
+
+function buildShareText() {
+  const datePart = state.difficulty === 'daily' ? ` (${state.dailyDateKey || getDailyDateKey()})` : '';
+  const hintsUsed = MAX_HINTS - state.hintsLeft;
+  const cleanMark = state.mistakes === 0 && hintsUsed === 0 ? ' ✨ Flawless' : '';
+  return `Pure Sudoku — ${DIFF_LABELS[state.difficulty]}${datePart}\n⏱ ${formatTime(state.seconds)} | ✕ ${state.mistakes} | 💡 ${hintsUsed}${cleanMark}`;
+}
+
+async function shareEndgameResult() {
+  const text = buildShareText();
+  try {
+    if (navigator.share) {
+      await navigator.share({ title: 'Pure Sudoku', text });
+      return;
+    }
+    if (navigator.clipboard && navigator.clipboard.writeText) {
+      await navigator.clipboard.writeText(text);
+      setBanner('Result copied to clipboard!', 'highlight', 2400);
+      return;
+    }
+  } catch (_) {}
+  setBanner(text.replace('\n', ' — '), 'highlight', 4000);
 }
 
 function endGame(won) {
   stopTimer();
+  clearPendingHint();
   state.gameOver = true;
   state.paused = false;
   dom.pauseOverlay.classList.remove('active');
   dom.grid.inert = false;
 
+  const slotKey = state.difficulty === 'daily' ? 'daily' : 'standard';
+  state.savedSlots[slotKey] = null;
+
   const dStats = state.stats.byDifficulty[state.difficulty];
-  const todayKey = getDailyDateKey();
+  const todayKey = state.dailyDateKey || getDailyDateKey();
   const isDuplicateDailyWin = won && state.difficulty === 'daily' && state.stats.lastCompletedDailyDate === todayKey;
+  const hintsUsed = MAX_HINTS - state.hintsLeft;
+  let isNewBest = false;
+
+  const bestPill = document.getElementById('end-best-pill');
+  const btnContinue = document.getElementById('btn-end-continue');
+  const btnShare = document.getElementById('btn-end-share');
 
   if (won) {
-    if (!isDuplicateDailyWin) {
+    if (!isDuplicateDailyWin && !state.unrankedContinue) {
       state.stats.won++;
       state.stats.streak++;
       if (state.stats.streak > state.stats.bestStreak) state.stats.bestStreak = state.stats.streak;
@@ -893,6 +1312,7 @@ function endGame(won) {
       dStats.totalTime += state.seconds;
       if (typeof dStats.bestTime !== 'number' || state.seconds < dStats.bestTime) {
         dStats.bestTime = state.seconds;
+        isNewBest = true;
       }
       if (state.difficulty === 'daily') {
         state.stats.lastCompletedDailyDate = todayKey;
@@ -901,23 +1321,43 @@ function endGame(won) {
 
     document.getElementById('endgame-badge').textContent = '✓';
     document.getElementById('title-endgame').textContent = 'Puzzle Solved!';
-    document.getElementById('endgame-subtitle').textContent = isDuplicateDailyWin
-      ? 'Daily Challenge replayed! (Already credited to today’s stats.)'
-      : 'Clean deduction and zero wasted resources.';
+    let subtitle;
+    if (isDuplicateDailyWin) {
+      subtitle = 'Daily Challenge replayed! (Already credited to today’s stats.)';
+    } else if (state.unrankedContinue) {
+      subtitle = 'Finished in unranked mode after reaching 3 mistakes.';
+    } else if (state.mistakes === 0 && hintsUsed === 0) {
+      subtitle = 'Flawless solve — zero mistakes and zero hints.';
+    } else {
+      subtitle = `Solved with ${state.mistakes} mistake${state.mistakes === 1 ? '' : 's'} and ${hintsUsed} hint${hintsUsed === 1 ? '' : 's'}.`;
+    }
+    document.getElementById('endgame-subtitle').textContent = subtitle;
+    if (bestPill) bestPill.hidden = !isNewBest;
+    if (btnContinue) btnContinue.hidden = true;
+    if (btnShare) btnShare.hidden = false;
+
     soundWin(state.settings.sound);
     triggerHaptic('success');
+    triggerWinWave();
   } else {
-    state.stats.streak = 0;
-    dStats.streak = 0;
+    if (!isReplayingCompletedDaily()) {
+      state.stats.streak = 0;
+      dStats.streak = 0;
+    }
     document.getElementById('endgame-badge').textContent = '✕';
     document.getElementById('title-endgame').textContent = 'Out of Mistakes';
-    document.getElementById('endgame-subtitle').textContent = 'You reached 3 mistakes. Review the board or try a fresh grid.';
+    document.getElementById('endgame-subtitle').textContent = 'You reached 3 mistakes. Keep playing unranked, review the board, or start fresh.';
+    if (bestPill) bestPill.hidden = true;
+    if (btnContinue) btnContinue.hidden = false;
+    if (btnShare) btnShare.hidden = true;
     soundError(state.settings.sound);
     triggerHaptic('error');
   }
 
   document.getElementById('end-time').textContent = formatTime(state.seconds);
   document.getElementById('end-diff').textContent = DIFF_LABELS[state.difficulty];
+  document.getElementById('end-mistakes').textContent = String(state.mistakes);
+  document.getElementById('end-hints').textContent = String(hintsUsed);
 
   renderBoard(-1);
   saveState();
@@ -937,6 +1377,7 @@ function renderStatsModal() {
     document.getElementById('stat-played').textContent = String(state.stats.played);
     document.getElementById('stat-won').textContent = String(state.stats.won);
     document.getElementById('stat-streak').textContent = String(state.stats.streak);
+    document.getElementById('stat-best-streak').textContent = String(state.stats.bestStreak);
     let overallBest = null;
     for (const k of DIFF_KEYS) {
       const bt = state.stats.byDifficulty[k].bestTime;
@@ -950,6 +1391,7 @@ function renderStatsModal() {
     document.getElementById('stat-played').textContent = String(d.played);
     document.getElementById('stat-won').textContent = String(d.won);
     document.getElementById('stat-streak').textContent = String(d.streak);
+    document.getElementById('stat-best-streak').textContent = String(d.bestStreak);
     document.getElementById('stat-best-time').textContent = typeof d.bestTime === 'number' ? formatTime(d.bestTime) : '--:--';
   }
 
@@ -972,16 +1414,26 @@ function renderStatsModal() {
   }
 }
 
+function syncModalInertAndStack() {
+  dom.appShell.inert = modalStack.length > 0;
+  for (let i = 0; i < modalStack.length; i++) {
+    const el = document.getElementById(modalStack[i].id);
+    if (!el) continue;
+    el.dataset.stackLevel = String(i + 1);
+    el.inert = i < modalStack.length - 1;
+  }
+}
+
 function openModal(id) {
   const modal = document.getElementById(id);
   if (!modal || modal.classList.contains('open')) return;
   const opener = document.activeElement instanceof HTMLElement ? document.activeElement : null;
   modalStack.push({ id, opener });
   modal.classList.add('open');
-  dom.appShell.inert = true;
+  syncModalInertAndStack();
   stopTimer();
 
-  const focusable = modal.querySelector('button:not([disabled]), [tabindex="0"]');
+  const focusable = modal.querySelector('button:not([disabled]):not([hidden]), [tabindex="0"]');
   if (focusable) focusable.focus({ preventScroll: true });
   syncAndroidBackIntercept();
 }
@@ -990,6 +1442,8 @@ function closeModal(id) {
   const modal = document.getElementById(id);
   if (!modal || !modal.classList.contains('open')) return;
   modal.classList.remove('open');
+  modal.inert = false;
+  delete modal.dataset.stackLevel;
 
   let opener = null;
   for (let i = modalStack.length - 1; i >= 0; i--) {
@@ -1000,9 +1454,9 @@ function closeModal(id) {
     }
   }
 
-  if (modalStack.length === 0) {
-    dom.appShell.inert = false;
-    if (!state.paused && !state.gameOver) startTimer();
+  syncModalInertAndStack();
+  if (modalStack.length === 0 && !state.paused && !state.gameOver) {
+    startTimer();
   }
   if (opener && typeof opener.focus === 'function') {
     opener.focus({ preventScroll: true });
@@ -1010,9 +1464,10 @@ function closeModal(id) {
   syncAndroidBackIntercept();
 }
 
-function confirmWithPlayer(title, message, onConfirm) {
+function confirmWithPlayer(title, message, onConfirm, confirmLabel = 'Continue') {
   document.getElementById('confirm-title').textContent = title;
   document.getElementById('confirm-message').textContent = message;
+  document.getElementById('btn-confirm-yes').textContent = confirmLabel;
   confirmAction = onConfirm;
   openModal('modal-confirm');
 }
@@ -1049,6 +1504,21 @@ window.PureSudokuBridge = { handleBack, onBackground, onSystemThemeChange };
 window.pureSudokuHandleBack = handleBack;
 window.pureSudokuOnBackground = onBackground;
 
+function toggleFastMode() {
+  if (state.gameOver || state.paused || isGenerating) return;
+  state.fastMode = !state.fastMode;
+  state.fastDigit = null;
+  soundTap(state.settings.sound);
+  if (!pendingHint && hintTargetIdx === -1) {
+    setBanner(
+      state.fastMode ? 'Number-First mode: pick a digit, then tap cells.' : 'Cell-First mode enabled.',
+      '',
+      2200
+    );
+  }
+  renderBoard(-1);
+}
+
 function bindEvents() {
   dom.grid.addEventListener('click', (e) => {
     const cell = e.target.closest('.cell');
@@ -1056,8 +1526,14 @@ function bindEvents() {
     const idx = Number(cell.dataset.idx);
     if (!Number.isInteger(idx) || idx < 0 || idx >= 81) return;
     state.selectedIdx = idx;
-    if (state.fastMode && state.fastDigit) {
-      placeOrNoteInCell(idx, state.fastDigit);
+    if (state.fastMode) {
+      if (state.fastDigit) {
+        placeOrNoteInCell(idx, state.fastDigit);
+      } else {
+        soundTap(state.settings.sound);
+        setBanner('Number-First mode: tap a digit below first, then tap cells.', '', 2000);
+        renderBoard(-1);
+      }
     } else {
       soundTap(state.settings.sound);
       renderBoard(-1);
@@ -1103,24 +1579,21 @@ function bindEvents() {
 
   dom.btnPause.addEventListener('click', () => togglePause());
   dom.btnResume.addEventListener('click', () => togglePause(false));
+  dom.btnRestartPuzzle.addEventListener('click', () => {
+    confirmWithPlayer(
+      'Restart this puzzle?',
+      'Your board and timer will reset to the starting clues of this same puzzle.',
+      restartSamePuzzle,
+      'Restart'
+    );
+  });
   dom.btnUndo.addEventListener('click', onUndo);
   dom.btnRedo.addEventListener('click', onRedo);
   dom.btnErase.addEventListener('click', onErase);
   dom.btnNotes.addEventListener('click', toggleNotesMode);
   dom.btnHint.addEventListener('click', onSmartHint);
   dom.btnAutoNotes.addEventListener('click', onAutoNotes);
-
-  dom.btnFastMode.addEventListener('click', () => {
-    state.fastMode = !state.fastMode;
-    state.fastDigit = null;
-    soundTap(state.settings.sound);
-    setBanner(
-      state.fastMode ? 'Number-First mode: pick a digit, then tap cells.' : 'Cell-First mode enabled.',
-      '',
-      2200
-    );
-    renderBoard(-1);
-  });
+  dom.btnFastMode.addEventListener('click', toggleFastMode);
 
   document.querySelectorAll('[data-close]').forEach((btn) => {
     btn.addEventListener('click', () => closeModal(btn.dataset.close));
@@ -1143,6 +1616,16 @@ function bindEvents() {
   });
 
   document.getElementById('btn-end-close').addEventListener('click', () => closeModal('modal-endgame'));
+  document.getElementById('btn-end-continue').addEventListener('click', () => {
+    state.gameOver = false;
+    state.unrankedContinue = true;
+    closeModal('modal-endgame');
+    setBanner('Unranked mode: finish the grid at your own pace.', 'highlight', 2600);
+    renderBoard(-1);
+    startTimer();
+    saveState();
+  });
+  document.getElementById('btn-end-share').addEventListener('click', shareEndgameResult);
   document.getElementById('btn-end-new').addEventListener('click', () => {
     closeModal('modal-endgame');
     startNewGame(state.difficulty);
@@ -1173,12 +1656,15 @@ function bindEvents() {
         state.stats = createFreshStats();
         saveState();
         renderStatsModal();
-      }
+      },
+      'Reset'
     );
   });
 
   const bindToggle = (el, key) => {
+    if (!el) return;
     el.addEventListener('click', () => {
+      if (el.disabled) return;
       state.settings[key] = !state.settings[key];
       syncSettingsSwitches();
       renderBoard(-1);
@@ -1190,6 +1676,7 @@ function bindEvents() {
   bindToggle(dom.toggleHighlightSame, 'highlightSame');
   bindToggle(dom.toggleHighlightPeers, 'highlightPeers');
   bindToggle(dom.toggleAutoPrune, 'autoPruneNotes');
+  bindToggle(dom.toggleShowTimer, 'showTimer');
   bindToggle(dom.toggleSound, 'sound');
   bindToggle(dom.toggleHaptics, 'haptics');
 
@@ -1202,15 +1689,34 @@ function bindEvents() {
   }
 
   window.addEventListener('keydown', (e) => {
-    if (e.key === 'Escape' && modalStack.length > 0) {
-      e.preventDefault();
-      closeModal(modalStack[modalStack.length - 1].id);
+    if (e.key === 'Escape') {
+      if (modalStack.length > 0) {
+        e.preventDefault();
+        closeModal(modalStack[modalStack.length - 1].id);
+      } else if (pendingHint) {
+        e.preventDefault();
+        clearPendingHint();
+        renderBoard(-1);
+      } else if (state.fastMode && state.fastDigit) {
+        e.preventDefault();
+        state.fastDigit = null;
+        renderBoard(-1);
+      }
       return;
     }
-    if (modalStack.length > 0 || state.paused || state.gameOver) return;
+
+    if (modalStack.length > 0 || state.gameOver) return;
 
     const activeEl = document.activeElement;
     const isNonCellButton = activeEl instanceof HTMLButtonElement && !activeEl.classList.contains('cell');
+
+    if ((e.key === 'p' || e.key === 'P') && !e.ctrlKey && !e.metaKey && !isNonCellButton) {
+      e.preventDefault();
+      togglePause();
+      return;
+    }
+
+    if (state.paused || isGenerating) return;
 
     if ((e.ctrlKey || e.metaKey) && e.key.toLowerCase() === 'z') {
       e.preventDefault();
@@ -1226,16 +1732,23 @@ function bindEvents() {
 
     if (e.key === ' ') {
       if (isNonCellButton) return;
-      if (activeEl && activeEl.classList.contains('cell')) {
-        e.preventDefault();
-        toggleNotesMode();
-      }
+      e.preventDefault();
+      toggleNotesMode();
       return;
     }
 
+    if (isNonCellButton) return;
+
     if (e.key >= '1' && e.key <= '9') {
       e.preventDefault();
-      placeOrNoteInCell(state.selectedIdx, Number(e.key));
+      const digit = Number(e.key);
+      if (state.fastMode) {
+        state.fastDigit = state.fastDigit === digit ? null : digit;
+        soundTap(state.settings.sound);
+        renderBoard(-1);
+      } else {
+        placeOrNoteInCell(state.selectedIdx, digit);
+      }
       return;
     }
     if (e.key === 'Backspace' || e.key === 'Delete' || e.key === '0') {
@@ -1251,6 +1764,11 @@ function bindEvents() {
     if (e.key === 'h' || e.key === 'H') {
       e.preventDefault();
       onSmartHint();
+      return;
+    }
+    if (e.key === 'f' || e.key === 'F') {
+      e.preventDefault();
+      toggleFastMode();
       return;
     }
 
@@ -1290,7 +1808,7 @@ function registerServiceWorker() {
   navigator.serviceWorker.register('./sw.js').then((reg) => {
     const promptUpdate = (worker) => {
       if (!worker || !dom.btnSwUpdate) return;
-      setBanner('A new version of Pure Sudoku is ready.', 'highlight');
+      setBanner('A new version of Pure Sudoku is ready.', 'highlight', 0, { keepUpdateBtn: true });
       dom.btnSwUpdate.hidden = false;
       dom.btnSwUpdate.onclick = () => {
         worker.postMessage({ type: 'SKIP_WAITING' });
@@ -1329,6 +1847,7 @@ function bootstrap() {
     state.settings = saved.settings;
     state.stats = saved.stats;
     state.difficulty = saved.difficulty;
+    if (saved.savedSlots) state.savedSlots = saved.savedSlots;
   }
 
   applyThemeAndAccent();
@@ -1336,26 +1855,21 @@ function bootstrap() {
 
   const params = new URLSearchParams(window.location.search);
   const requestedMode = params.get('mode');
+  const validRequestedMode = requestedMode && DIFF_KEYS.includes(requestedMode) ? requestedMode : null;
 
-  if (saved && saved.restoredGame && (!requestedMode || requestedMode === saved.difficulty)) {
-    state.givens = saved.givens;
-    state.board = saved.board;
-    state.solution = saved.solution;
-    state.notes = saved.notes;
-    state.mistakes = saved.mistakes;
-    state.hintsLeft = saved.hintsLeft;
-    state.seconds = saved.seconds;
-    state.hasMadeMove = saved.hasMadeMove;
-    state.notesMode = saved.notesMode;
-    state.selectedIdx = saved.selectedIdx;
-    state.history = saved.history;
-    state.redoStack = saved.redoStack;
-    dom.timerDisplay.textContent = formatTime(state.seconds);
+  if (saved && saved.restoredGame) {
+    restoreSlotIntoState(saved);
+    updateTimerDisplay();
     togglePause(true, { skipSave: true });
     renderBoard(-1);
     if (dom.grid) dom.grid.dataset.ready = 'true';
+
+    // If launched via shortcut (?mode=daily) while another game is saved, switch safely via dual-slot or confirm
+    if (validRequestedMode && validRequestedMode !== state.difficulty) {
+      requestNewGame(validRequestedMode);
+    }
   } else {
-    const initialDiff = requestedMode && DIFF_KEYS.includes(requestedMode) ? requestedMode : state.difficulty;
+    const initialDiff = validRequestedMode || state.difficulty;
     startNewGame(initialDiff);
   }
 

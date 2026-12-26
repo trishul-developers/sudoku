@@ -191,7 +191,9 @@ jobs:
           GH_TOKEN: ${{ github.token }}
           GH_REPO: ${{ github.repository }}
         run: |
-          if [[ "${{ github.event_name }}" == "workflow_dispatch" ]]; then
+          if gh release view "$TAG" >/dev/null 2>&1; then
+            gh release upload "$TAG" dist/*.apk dist/*.aab dist/*.zip dist/SHA256SUMS.txt --clobber
+          elif [[ "${{ github.event_name }}" == "workflow_dispatch" ]]; then
             gh release create "$TAG" dist/*.apk dist/*.aab dist/*.zip dist/SHA256SUMS.txt \
               --target "$GITHUB_SHA" --generate-notes --title "Pure Sudoku $TAG"
           else

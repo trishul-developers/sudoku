@@ -39,7 +39,7 @@ class PureSudokuUiSmokeTest(unittest.TestCase):
         self.addCleanup(ctx.close)
         return page, errors
 
-    def test_responsive_layouts_and_single_row_keypad(self):
+    def test_responsive_layouts_and_ergonomic_keypad(self):
         for width, height in [(360, 640), (360, 740), (412, 915), (768, 1024), (800, 420)]:
             with self.subTest(viewport=f'{width}x{height}'):
                 page, errors = self._open_page(width, height)
@@ -49,28 +49,35 @@ class PureSudokuUiSmokeTest(unittest.TestCase):
                   horizontalScroll: document.documentElement.scrollWidth - innerWidth
                 })''')
                 self.assertGreaterEqual(layout['board'], 220)
-                self.assertGreaterEqual(layout['key'], 30)
                 self.assertLessEqual(layout['horizontalScroll'], 1)
 
                 pad = page.locator('.num-btn').evaluate_all(
                     'els => els.map(e => ({y: Math.round(e.getBoundingClientRect().top), w: Math.round(e.getBoundingClientRect().width)}))'
                 )
                 self.assertEqual(len(pad), 9)
-                self.assertEqual(len({k['y'] for k in pad}), 1)
-                self.assertLessEqual(max(k['w'] for k in pad) - min(k['w'] for k in pad), 1)
+                rows = len({k['y'] for k in pad})
+                if width < 420:
+                    # 5+4 ergonomic two-row numpad guarantees >= 48px touch width on phones
+                    self.assertEqual(rows, 2)
+                    self.assertGreaterEqual(layout['key'], 48)
+                else:
+                    self.assertEqual(rows, 1)
+                    self.assertGreaterEqual(layout['key'], 36)
+                self.assertLessEqual(max(k['w'] for k in pad) - min(k['w'] for k in pad), 2)
                 self.assertEqual(errors, [])
 
-    def test_aria_grid_hierarchy_and_spacebar_guard(self):
+    def test_aria_grid_hierarchy_roving_tabindex_and_spacebar_guard(self):
         page, errors = self._open_page(360, 740)
         self.assertEqual(page.locator('#sudoku-grid > [role="row"]').count(), 9)
         self.assertEqual(page.locator('#sudoku-grid [role="row"] > [role="gridcell"]').count(), 81)
+        self.assertEqual(page.locator('#sudoku-grid [role="gridcell"][tabindex="0"]').count(), 1)
 
         page.locator('#btn-theme').focus()
         page.keyboard.press('Space')
         self.assertEqual(page.locator('#btn-notes').get_attribute('aria-pressed'), 'false')
         self.assertEqual(errors, [])
 
-    def test_gameplay_undo_redo_notes_hint_modals_and_back_lifecycle(self):
+    def test_gameplay_undo_redo_notes_2step_hint_modals_and_back_lifecycle(self):
         page, errors = self._open_page(360, 740)
 
         square = page.locator('.cell:not(.given)').first
@@ -86,6 +93,11 @@ class PureSudokuUiSmokeTest(unittest.TestCase):
         self.assertEqual(page.locator(f'.cell[data-idx="{idx}"] .cell-val').text_content(), '1')
 
         page.locator('#btn-auto-notes').click()
+
+        # 2-step coaching hint: 1st click previews without deducting, 2nd click applies
+        page.locator('#btn-hint').click()
+        self.assertEqual(page.locator('#hints-display').inner_text(), '3')
+        self.assertEqual(page.locator('#hint-label').inner_text(), 'Apply')
         page.locator('#btn-hint').click()
         self.assertEqual(page.locator('#hints-display').inner_text(), '2')
 
@@ -113,6 +125,7 @@ class PureSudokuUiSmokeTest(unittest.TestCase):
         page.locator('#btn-settings').click()
         page.locator('#toggle-check-mistakes').click()
         self.assertEqual(page.locator('#toggle-check-mistakes').get_attribute('aria-checked'), 'false')
+        self.assertTrue(page.locator('#toggle-mistake-limit').is_disabled())
         page.locator('#toggle-haptics').click()
         self.assertEqual(page.locator('#toggle-haptics').get_attribute('aria-checked'), 'false')
         page.locator('[data-close="modal-settings"]').first.click()
@@ -120,8 +133,11 @@ class PureSudokuUiSmokeTest(unittest.TestCase):
         page.locator('#btn-stats').click()
         page.locator('#btn-reset-stats').click()
         self.assertEqual(page.locator('#modal-confirm.open').count(), 1)
+        # Underlying stats modal must be inert while confirm modal is stacked on top
+        self.assertTrue(page.evaluate('document.getElementById("modal-stats").inert === true'))
         page.locator('#btn-confirm-cancel').click()
         self.assertEqual(page.locator('#modal-stats.open').count(), 1)
+        self.assertTrue(page.evaluate('document.getElementById("modal-stats").inert === false'))
         self.assertTrue(page.evaluate('window.PureSudokuBridge.handleBack()'))
         self.assertEqual(page.locator('.modal-backdrop.open').count(), 0)
         self.assertTrue(page.evaluate('window.PureSudokuBridge.handleBack()'))

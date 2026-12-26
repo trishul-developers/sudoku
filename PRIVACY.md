@@ -31,7 +31,7 @@ Because Pure Sudoku collects no data of any kind, it is safe for users of all ag
 
 ## Changes to This Policy
 
-If this policy is ever updated, the revised version will be published at this URL with an updated effective date.
+If this policy is ever updated, the revised version will be published in `PRIVACY.md` in the Pure Sudoku repository with an updated effective date.
 
 ## Contact
 

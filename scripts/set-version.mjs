@@ -12,6 +12,12 @@ if (!nextVersion || !/^(0|[1-9]\d*)\.(0|[1-9]\d*)\.(0|[1-9]\d*)$/.test(nextVersi
   process.exit(1);
 }
 
+const [major, minor, patch] = nextVersion.split('.').map(Number);
+if (major > 2000 || minor > 999 || patch > 999) {
+  console.error(`Version ${nextVersion} exceeds Android versionCode bounds (major<=2000, minor<=999, patch<=999)`);
+  process.exit(1);
+}
+
 function compareSemver(a, b) {
   const pa = a.split('.').map(Number);
   const pb = b.split('.').map(Number);

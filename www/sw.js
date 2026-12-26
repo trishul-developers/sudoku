@@ -1,6 +1,7 @@
 // Versioned same-origin cache; Android WebView serves bundled assets natively.
-const CACHE_NAME = 'pure-sudoku-v0.2.4';
-const ASSETS = [
+const CACHE_NAME = 'pure-sudoku-v0.2.5';
+
+const CORE_ASSETS = [
   './',
   './index.html',
   './manifest.webmanifest',
@@ -11,7 +12,10 @@ const ASSETS = [
   './js/audio.js',
   './js/storage.js',
   './js/app.js',
-  './icons/icon.svg',
+  './icons/icon.svg'
+];
+
+const OPTIONAL_ICON_ASSETS = [
   './icons/icon-192.png',
   './icons/icon-512.png',
   './icons/icon-maskable-512.png',
@@ -20,7 +24,20 @@ const ASSETS = [
 
 self.addEventListener('install', (event) => {
   event.waitUntil(
-    caches.open(CACHE_NAME).then((cache) => cache.addAll(ASSETS))
+    caches.open(CACHE_NAME).then(async (cache) => {
+      await cache.addAll(CORE_ASSETS);
+      // Generated raster icons are precached best-effort so direct static hosting never breaks install.
+      await Promise.allSettled(
+        OPTIONAL_ICON_ASSETS.map((asset) =>
+          fetch(asset).then((res) => {
+            if (res && res.ok && res.type === 'basic') {
+              return cache.put(asset, res);
+            }
+            return undefined;
+          })
+        )
+      );
+    })
   );
 });
 
@@ -50,28 +67,40 @@ self.addEventListener('fetch', (event) => {
   const url = new URL(event.request.url);
   if (url.origin !== self.location.origin) return;
 
-  // Stale-while-revalidate for navigations with offline fallback ignoring query strings.
+  // Cache-first for navigations against this versioned cache to avoid HTML/JS skew; falls back to network.
   if (event.request.mode === 'navigate') {
     event.respondWith(
       caches.open(CACHE_NAME).then((cache) =>
         cache.match('./index.html', { ignoreSearch: true }).then((cached) => {
-          const networkFetch = fetch(event.request)
+          if (cached) return cached;
+          return fetch(event.request)
             .then((response) => {
-              if (response && response.ok) {
+              if (response && response.ok && response.type === 'basic') {
                 cache.put('./index.html', response.clone());
               }
               return response;
             })
-            .catch(() => cached);
-          return cached || networkFetch;
+            .catch(() => new Response('Offline', { status: 503, statusText: 'Offline' }));
         })
       )
     );
     return;
   }
 
-  // Cache-first with query-string tolerance for versioned static assets.
+  // Cache-first with query-string tolerance and offline fallback for static assets.
   event.respondWith(
-    caches.match(event.request, { ignoreSearch: true }).then((cached) => cached || fetch(event.request))
+    caches.open(CACHE_NAME).then((cache) =>
+      cache.match(event.request, { ignoreSearch: true }).then((cached) => {
+        if (cached) return cached;
+        return fetch(event.request)
+          .then((response) => {
+            if (response && response.ok && response.type === 'basic') {
+              cache.put(event.request, response.clone());
+            }
+            return response;
+          })
+          .catch(() => new Response('', { status: 504, statusText: 'Offline' }));
+      })
+    )
   );
 });

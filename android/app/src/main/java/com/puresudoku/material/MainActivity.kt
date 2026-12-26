@@ -67,11 +67,11 @@ class MainActivity : Activity() {
         }
 
         setContentView(root)
-        applySystemBarTheme(initialTheme)
+        applySystemBarTheme(initialTheme, persist = false)
 
         if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
             backCallback = OnBackInvokedCallback { handleBackFromAndroid() }
-            setBackInterceptEnabled(true)
+            setBackInterceptEnabled(false)
         }
     }
 
@@ -125,7 +125,8 @@ class MainActivity : Activity() {
 
                     return try {
                         val stream = assets.open(assetPath)
-                        WebResourceResponse(mimeTypeFor(assetPath), "UTF-8", stream)
+                        val mime = mimeTypeFor(assetPath)
+                        WebResourceResponse(mime, encodingFor(mime), stream)
                     } catch (_: Exception) {
                         WebResourceResponse(
                             "text/plain",
@@ -182,6 +183,14 @@ class MainActivity : Activity() {
         }
     }
 
+    private fun encodingFor(mime: String): String? {
+        return if (mime.startsWith("text/") || mime.endsWith("+xml") || mime.endsWith("json") || mime.contains("javascript")) {
+            "UTF-8"
+        } else {
+            null
+        }
+    }
+
     private fun resolveInitialTheme(): String {
         val prefs = getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE)
         val saved = prefs.getString(KEY_THEME, null)
@@ -232,7 +241,7 @@ class MainActivity : Activity() {
         if (!prefs.contains(KEY_THEME)) {
             val nightMask = newConfig.uiMode and Configuration.UI_MODE_NIGHT_MASK
             val theme = if (nightMask == Configuration.UI_MODE_NIGHT_YES) "dark" else "light"
-            applySystemBarTheme(theme)
+            applySystemBarTheme(theme, persist = false)
             webView.evaluateJavascript(
                 "window.PureSudokuBridge && window.PureSudokuBridge.onSystemThemeChange('$theme')",
                 null
@@ -240,12 +249,14 @@ class MainActivity : Activity() {
         }
     }
 
-    internal fun applySystemBarTheme(theme: String) {
+    internal fun applySystemBarTheme(theme: String, persist: Boolean = true) {
         val normalized = if (theme == "dark") "dark" else "light"
-        getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE)
-            .edit()
-            .putString(KEY_THEME, normalized)
-            .apply()
+        if (persist) {
+            getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE)
+                .edit()
+                .putString(KEY_THEME, normalized)
+                .apply()
+        }
 
         runOnUiThread {
             val isDark = normalized == "dark"
@@ -328,16 +339,16 @@ class MainActivity : Activity() {
     }
 
     override fun onPause() {
-        // Flush JS pause & localStorage save while WebView timers are still running.
+        // Flush JS pause & localStorage save before pausing WebView rendering.
         webView.evaluateJavascript(
             "(window.PureSudokuBridge && window.PureSudokuBridge.onBackground()) || (window.pureSudokuOnBackground && window.pureSudokuOnBackground())",
             null
         )
+        webView.onPause()
         super.onPause()
     }
 
     override fun onStop() {
-        webView.onPause()
         webView.pauseTimers()
         super.onStop()
     }

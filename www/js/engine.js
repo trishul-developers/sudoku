@@ -29,7 +29,7 @@ export const PEERS = Array.from({ length: 81 }, (_, idx) => {
   return Uint8Array.from(set);
 });
 
-// Precomputed 27 units (9 rows, 9 cols, 9 boxes) for Hidden Single detection
+// Precomputed 27 units (9 rows, 9 cols, 9 boxes)
 export const UNITS = (() => {
   const units = [];
   for (let r = 0; r < 9; r++) {
@@ -71,12 +71,23 @@ for (let m = 1; m < 512; m++) {
   POPCOUNT[m] = POPCOUNT[m & (m - 1)] + 1;
 }
 
-// Reusable scratch buffers to eliminate inner-loop GC allocations
+// Reusable scratch buffers for solver DFS
 const scratchRow = new Int32Array(9);
 const scratchCol = new Int32Array(9);
 const scratchBox = new Int32Array(9);
 const scratchBoard = new Int32Array(81);
-const scratchDigits = new Int32Array(9);
+
+function isValidBoardLike(board) {
+  return Boolean(board && typeof board.length === 'number' && board.length === 81);
+}
+
+function isValidCellVal(v) {
+  return typeof v === 'number' && Number.isInteger(v) && v >= 0 && v <= 9;
+}
+
+function isValidDigit(d) {
+  return typeof d === 'number' && Number.isInteger(d) && d >= 1 && d <= 9;
+}
 
 export function bitToDigit(bit) {
   return 32 - Math.clz32(bit); // 1..9 for single-bit mask (1 << (d - 1))
@@ -93,17 +104,20 @@ export function createRNG(seed) {
   };
 }
 
-export function getDailyDateKey(date = new Date()) {
-  const y = date.getUTCFullYear();
-  const m = String(date.getUTCMonth() + 1).padStart(2, '0');
-  const d = String(date.getUTCDate()).padStart(2, '0');
+export function getDailyDateKey(date = new Date(), options = {}) {
+  const utc = Boolean(options && options.utc);
+  const safeDate = date instanceof Date && !Number.isNaN(date.getTime()) ? date : new Date();
+  const y = utc ? safeDate.getUTCFullYear() : safeDate.getFullYear();
+  const m = String((utc ? safeDate.getUTCMonth() : safeDate.getMonth()) + 1).padStart(2, '0');
+  const d = String(utc ? safeDate.getUTCDate() : safeDate.getDate()).padStart(2, '0');
   return `${y}-${m}-${d}`;
 }
 
 export function hashDateKey(dateKey) {
+  const str = String(dateKey ?? '');
   let h = 2166136261;
-  for (let i = 0; i < dateKey.length; i++) {
-    h ^= dateKey.charCodeAt(i);
+  for (let i = 0; i < str.length; i++) {
+    h ^= str.charCodeAt(i);
     h = Math.imul(h, 16777619);
   }
   return h >>> 0;
@@ -119,15 +133,37 @@ function shuffleInPlace(arr, rng) {
   return arr;
 }
 
-export function countSolutions(board, limit = 2) {
+export function isBoardSolved(board, solution) {
+  if (!isValidBoardLike(board)) return false;
+  if (isValidBoardLike(solution)) {
+    for (let i = 0; i < 81; i++) {
+      if (!isValidDigit(board[i]) || board[i] !== solution[i]) return false;
+    }
+    return true;
+  }
+  for (let i = 0; i < 81; i++) {
+    if (!isValidDigit(board[i])) return false;
+  }
+  const conflicts = computeConflictMask(board);
+  for (let i = 0; i < 81; i++) {
+    if (conflicts[i]) return false;
+  }
+  return true;
+}
+
+export function countSolutions(board, limit = 2, maxNodes = 250000) {
+  if (!isValidBoardLike(board)) return 0;
+  const safeLimit = Number.isInteger(limit) && limit >= 1 ? limit : 2;
+  const nodeCap = Number.isInteger(maxNodes) && maxNodes >= 1 ? maxNodes : 250000;
+
   scratchRow.fill(0);
   scratchCol.fill(0);
   scratchBox.fill(0);
   for (let i = 0; i < 81; i++) {
     const val = board[i];
+    if (!isValidCellVal(val)) return 0;
     scratchBoard[i] = val;
     if (val !== 0) {
-      if (val < 1 || val > 9) return 0;
       const bit = 1 << (val - 1);
       const r = CELL_ROW[i];
       const c = CELL_COL[i];
@@ -142,8 +178,16 @@ export function countSolutions(board, limit = 2) {
   }
 
   let solutions = 0;
+  let nodes = 0;
+  let aborted = false;
+
   function dfs() {
-    if (solutions >= limit) return;
+    if (solutions >= safeLimit || aborted) return;
+    if (++nodes > nodeCap) {
+      aborted = true;
+      return;
+    }
+
     let bestIdx = -1;
     let bestMask = 0;
     let bestCount = 10;
@@ -170,7 +214,7 @@ export function countSolutions(board, limit = 2) {
     const c = CELL_COL[bestIdx];
     const b = CELL_BOX[bestIdx];
     let m = bestMask;
-    while (m && solutions < limit) {
+    while (m && solutions < safeLimit && !aborted) {
       const bit = m & -m;
       m ^= bit;
       const digit = bitToDigit(bit);
@@ -189,7 +233,7 @@ export function countSolutions(board, limit = 2) {
   }
 
   dfs();
-  return solutions;
+  return aborted ? (safeLimit >= 2 ? safeLimit : 0) : solutions;
 }
 
 export function generateFullSolution(rng) {
@@ -206,22 +250,15 @@ export function generateFullSolution(rng) {
     let avail = ALL_MASK & ~(scratchRow[r] | scratchCol[c] | scratchBox[b]);
     if (avail === 0) return false;
 
-    let len = 0;
+    const localBits = [];
     while (avail) {
       const bit = avail & -avail;
       avail ^= bit;
-      scratchDigits[len++] = bit;
+      localBits.push(bit);
     }
-    const localBits = new Int32Array(len);
-    for (let i = 0; i < len; i++) localBits[i] = scratchDigits[i];
-    for (let i = len - 1; i > 0; i--) {
-      const j = Math.floor(rng() * (i + 1));
-      const tmp = localBits[i];
-      localBits[i] = localBits[j];
-      localBits[j] = tmp;
-    }
+    shuffleInPlace(localBits, rng);
 
-    for (let i = 0; i < len; i++) {
+    for (let i = 0; i < localBits.length; i++) {
       const bit = localBits[i];
       board[idx] = bitToDigit(bit);
       scratchRow[r] |= bit;
@@ -240,40 +277,360 @@ export function generateFullSolution(rng) {
   return Array.from(board);
 }
 
-export function ratePuzzle(puzzle) {
-  const work = Int32Array.from(puzzle);
+function buildCandidateMasks(work) {
   const rowM = new Int32Array(9);
   const colM = new Int32Array(9);
   const boxM = new Int32Array(9);
-  let empty = 0;
-
   for (let i = 0; i < 81; i++) {
     const v = work[i];
-    if (v === 0) {
-      empty++;
-    } else {
+    if (v >= 1 && v <= 9) {
       const bit = 1 << (v - 1);
       rowM[CELL_ROW[i]] |= bit;
       colM[CELL_COL[i]] |= bit;
       boxM[CELL_BOX[i]] |= bit;
     }
   }
+  const cands = new Int32Array(81);
+  for (let i = 0; i < 81; i++) {
+    if (work[i] === 0) {
+      cands[i] = ALL_MASK & ~(rowM[CELL_ROW[i]] | colM[CELL_COL[i]] | boxM[CELL_BOX[i]]);
+    }
+  }
+  return cands;
+}
 
+function assignCell(work, cands, idx, bit) {
+  work[idx] = bitToDigit(bit);
+  cands[idx] = 0;
+  const peers = PEERS[idx];
+  for (let i = 0; i < peers.length; i++) {
+    cands[peers[i]] &= ~bit;
+  }
+}
+
+function applyLockedCandidates(work, cands) {
+  let eliminated = false;
+
+  // Pointing: digit in a box restricted to a single row or column
+  for (let b = 0; b < 9; b++) {
+    const boxCells = UNITS[18 + b].cells;
+    for (let d = 0; d < 9; d++) {
+      const bit = 1 << d;
+      let rowId = -1;
+      let colId = -1;
+      let sameRow = true;
+      let sameCol = true;
+      let count = 0;
+      for (let k = 0; k < 9; k++) {
+        const idx = boxCells[k];
+        if (work[idx] !== 0 || !(cands[idx] & bit)) continue;
+        count++;
+        const r = CELL_ROW[idx];
+        const c = CELL_COL[idx];
+        if (rowId === -1) rowId = r;
+        else if (rowId !== r) sameRow = false;
+        if (colId === -1) colId = c;
+        else if (colId !== c) sameCol = false;
+      }
+      if (count < 2) continue;
+      if (sameRow && rowId !== -1) {
+        const rowCells = UNITS[rowId].cells;
+        for (let k = 0; k < 9; k++) {
+          const idx = rowCells[k];
+          if (CELL_BOX[idx] !== b && (cands[idx] & bit)) {
+            cands[idx] &= ~bit;
+            eliminated = true;
+          }
+        }
+      }
+      if (sameCol && colId !== -1) {
+        const colCells = UNITS[9 + colId].cells;
+        for (let k = 0; k < 9; k++) {
+          const idx = colCells[k];
+          if (CELL_BOX[idx] !== b && (cands[idx] & bit)) {
+            cands[idx] &= ~bit;
+            eliminated = true;
+          }
+        }
+      }
+    }
+  }
+  if (eliminated) return true;
+
+  // Claiming: digit in a row/col restricted to a single box
+  for (let u = 0; u < 18; u++) {
+    const lineCells = UNITS[u].cells;
+    for (let d = 0; d < 9; d++) {
+      const bit = 1 << d;
+      let boxId = -1;
+      let sameBox = true;
+      let count = 0;
+      for (let k = 0; k < 9; k++) {
+        const idx = lineCells[k];
+        if (work[idx] !== 0 || !(cands[idx] & bit)) continue;
+        count++;
+        const b = CELL_BOX[idx];
+        if (boxId === -1) boxId = b;
+        else if (boxId !== b) {
+          sameBox = false;
+          break;
+        }
+      }
+      if (count < 2 || !sameBox || boxId === -1) continue;
+      const boxCells = UNITS[18 + boxId].cells;
+      const isRow = u < 9;
+      const lineIdx = isRow ? u : u - 9;
+      for (let k = 0; k < 9; k++) {
+        const idx = boxCells[k];
+        const inLine = isRow ? CELL_ROW[idx] === lineIdx : CELL_COL[idx] === lineIdx;
+        if (!inLine && (cands[idx] & bit)) {
+          cands[idx] &= ~bit;
+          eliminated = true;
+        }
+      }
+    }
+  }
+  return eliminated;
+}
+
+function applyNakedPairs(work, cands) {
+  let eliminated = false;
+  for (let u = 0; u < 27; u++) {
+    const cells = UNITS[u].cells;
+    const biCells = [];
+    for (let k = 0; k < 9; k++) {
+      const idx = cells[k];
+      if (work[idx] === 0 && POPCOUNT[cands[idx]] === 2) {
+        biCells.push(idx);
+      }
+    }
+    for (let i = 0; i < biCells.length; i++) {
+      for (let j = i + 1; j < biCells.length; j++) {
+        const a = biCells[i];
+        const b = biCells[j];
+        if (cands[a] === cands[b]) {
+          const pairMask = cands[a];
+          for (let k = 0; k < 9; k++) {
+            const idx = cells[k];
+            if (idx !== a && idx !== b && (cands[idx] & pairMask)) {
+              cands[idx] &= ~pairMask;
+              eliminated = true;
+            }
+          }
+        }
+      }
+    }
+  }
+  return eliminated;
+}
+
+function applyHiddenPairs(work, cands) {
+  let eliminated = false;
+  for (let u = 0; u < 27; u++) {
+    const cells = UNITS[u].cells;
+    const digitPos = new Int32Array(9);
+    for (let d = 0; d < 9; d++) {
+      const bit = 1 << d;
+      let posMask = 0;
+      for (let k = 0; k < 9; k++) {
+        const idx = cells[k];
+        if (work[idx] === 0 && (cands[idx] & bit)) {
+          posMask |= 1 << k;
+        }
+      }
+      if (POPCOUNT[posMask] === 2) digitPos[d] = posMask;
+    }
+    for (let d1 = 0; d1 < 9; d1++) {
+      if (!digitPos[d1]) continue;
+      for (let d2 = d1 + 1; d2 < 9; d2++) {
+        if (digitPos[d1] === digitPos[d2]) {
+          const keepMask = (1 << d1) | (1 << d2);
+          const posMask = digitPos[d1];
+          for (let k = 0; k < 9; k++) {
+            if (posMask & (1 << k)) {
+              const idx = cells[k];
+              if ((cands[idx] & ~keepMask) !== 0) {
+                cands[idx] &= keepMask;
+                eliminated = true;
+              }
+            }
+          }
+        }
+      }
+    }
+  }
+  return eliminated;
+}
+
+function applyNakedTriples(work, cands) {
+  let eliminated = false;
+  for (let u = 0; u < 27; u++) {
+    const cells = UNITS[u].cells;
+    const triCandidates = [];
+    for (let k = 0; k < 9; k++) {
+      const idx = cells[k];
+      const cnt = work[idx] === 0 ? POPCOUNT[cands[idx]] : 0;
+      if (cnt === 2 || cnt === 3) triCandidates.push(idx);
+    }
+    const n = triCandidates.length;
+    for (let i = 0; i < n; i++) {
+      for (let j = i + 1; j < n; j++) {
+        const m2 = cands[triCandidates[i]] | cands[triCandidates[j]];
+        if (POPCOUNT[m2] > 3) continue;
+        for (let l = j + 1; l < n; l++) {
+          const m3 = m2 | cands[triCandidates[l]];
+          if (POPCOUNT[m3] === 3) {
+            const a = triCandidates[i];
+            const b = triCandidates[j];
+            const c = triCandidates[l];
+            for (let k = 0; k < 9; k++) {
+              const idx = cells[k];
+              if (idx !== a && idx !== b && idx !== c && (cands[idx] & m3)) {
+                cands[idx] &= ~m3;
+                eliminated = true;
+              }
+            }
+          }
+        }
+      }
+    }
+  }
+  return eliminated;
+}
+
+function applyXWing(work, cands) {
+  let eliminated = false;
+  for (let d = 0; d < 9; d++) {
+    const bit = 1 << d;
+    // Row-based X-Wing
+    const rowPairs = [];
+    for (let r = 0; r < 9; r++) {
+      let colsMask = 0;
+      for (let c = 0; c < 9; c++) {
+        const idx = r * 9 + c;
+        if (work[idx] === 0 && (cands[idx] & bit)) colsMask |= 1 << c;
+      }
+      if (POPCOUNT[colsMask] === 2) rowPairs.push([r, colsMask]);
+    }
+    for (let i = 0; i < rowPairs.length; i++) {
+      for (let j = i + 1; j < rowPairs.length; j++) {
+        if (rowPairs[i][1] === rowPairs[j][1]) {
+          const r1 = rowPairs[i][0];
+          const r2 = rowPairs[j][0];
+          const colsMask = rowPairs[i][1];
+          for (let c = 0; c < 9; c++) {
+            if (!(colsMask & (1 << c))) continue;
+            for (let r = 0; r < 9; r++) {
+              if (r === r1 || r === r2) continue;
+              const idx = r * 9 + c;
+              if (work[idx] === 0 && (cands[idx] & bit)) {
+                cands[idx] &= ~bit;
+                eliminated = true;
+              }
+            }
+          }
+        }
+      }
+    }
+    if (eliminated) return true;
+
+    // Column-based X-Wing
+    const colPairs = [];
+    for (let c = 0; c < 9; c++) {
+      let rowsMask = 0;
+      for (let r = 0; r < 9; r++) {
+        const idx = r * 9 + c;
+        if (work[idx] === 0 && (cands[idx] & bit)) rowsMask |= 1 << r;
+      }
+      if (POPCOUNT[rowsMask] === 2) colPairs.push([c, rowsMask]);
+    }
+    for (let i = 0; i < colPairs.length; i++) {
+      for (let j = i + 1; j < colPairs.length; j++) {
+        if (colPairs[i][1] === colPairs[j][1]) {
+          const c1 = colPairs[i][0];
+          const c2 = colPairs[j][0];
+          const rowsMask = colPairs[i][1];
+          for (let r = 0; r < 9; r++) {
+            if (!(rowsMask & (1 << r))) continue;
+            for (let c = 0; c < 9; c++) {
+              if (c === c1 || c === c2) continue;
+              const idx = r * 9 + c;
+              if (work[idx] === 0 && (cands[idx] & bit)) {
+                cands[idx] &= ~bit;
+                eliminated = true;
+              }
+            }
+          }
+        }
+      }
+    }
+    if (eliminated) return true;
+  }
+  return false;
+}
+
+export function ratePuzzle(puzzle) {
+  if (!isValidBoardLike(puzzle)) {
+    return {
+      givens: 0,
+      tier: 0,
+      maxTechnique: 'invalid',
+      nakedCount: 0,
+      hiddenCount: 0,
+      lockedCount: 0,
+      pairCount: 0,
+      tripleCount: 0,
+      xWingCount: 0,
+      unsolvedBySingles: 81,
+      unsolvedByLogic: 81,
+      solvedLogically: false
+    };
+  }
+
+  const work = new Int32Array(81);
+  let empty = 0;
+  let givens = 0;
+  for (let i = 0; i < 81; i++) {
+    const v = puzzle[i];
+    if (!isValidCellVal(v)) {
+      return {
+        givens: 0,
+        tier: 0,
+        maxTechnique: 'invalid',
+        nakedCount: 0,
+        hiddenCount: 0,
+        lockedCount: 0,
+        pairCount: 0,
+        tripleCount: 0,
+        xWingCount: 0,
+        unsolvedBySingles: 81,
+        unsolvedByLogic: 81,
+        solvedLogically: false
+      };
+    }
+    work[i] = v;
+    if (v === 0) empty++;
+    else givens++;
+  }
+
+  const cands = buildCandidateMasks(work);
   let nakedCount = 0;
   let hiddenCount = 0;
+  let lockedCount = 0;
+  let pairCount = 0;
+  let tripleCount = 0;
+  let xWingCount = 0;
+  let unsolvedBySingles = -1;
 
   while (empty > 0) {
     let progressed = false;
 
+    // 1. Naked Singles
     for (let i = 0; i < 81; i++) {
       if (work[i] !== 0) continue;
-      const mask = ALL_MASK & ~(rowM[CELL_ROW[i]] | colM[CELL_COL[i]] | boxM[CELL_BOX[i]]);
+      const mask = cands[i];
       if (POPCOUNT[mask] === 1) {
-        const digit = bitToDigit(mask);
-        work[i] = digit;
-        rowM[CELL_ROW[i]] |= mask;
-        colM[CELL_COL[i]] |= mask;
-        boxM[CELL_BOX[i]] |= mask;
+        assignCell(work, cands, i, mask);
         empty--;
         nakedCount++;
         progressed = true;
@@ -281,6 +638,7 @@ export function ratePuzzle(puzzle) {
     }
     if (progressed) continue;
 
+    // 2. Hidden Singles
     for (let u = 0; u < 27; u++) {
       const cells = UNITS[u].cells;
       for (let d = 0; d < 9; d++) {
@@ -290,18 +648,14 @@ export function ratePuzzle(puzzle) {
         for (let k = 0; k < 9; k++) {
           const idx = cells[k];
           if (work[idx] !== 0) continue;
-          const mask = ALL_MASK & ~(rowM[CELL_ROW[idx]] | colM[CELL_COL[idx]] | boxM[CELL_BOX[idx]]);
-          if (mask & bit) {
+          if (cands[idx] & bit) {
             target = idx;
             count++;
             if (count > 1) break;
           }
         }
         if (count === 1 && target !== -1) {
-          work[target] = d + 1;
-          rowM[CELL_ROW[target]] |= bit;
-          colM[CELL_COL[target]] |= bit;
-          boxM[CELL_BOX[target]] |= bit;
+          assignCell(work, cands, target, bit);
           empty--;
           hiddenCount++;
           progressed = true;
@@ -310,17 +664,79 @@ export function ratePuzzle(puzzle) {
       }
       if (progressed) break;
     }
-    if (!progressed) break;
+    if (progressed) continue;
+
+    if (unsolvedBySingles === -1) unsolvedBySingles = empty;
+
+    // 3. Locked Candidates (Pointing / Claiming)
+    if (applyLockedCandidates(work, cands)) {
+      lockedCount++;
+      continue;
+    }
+
+    // 4. Naked Pairs
+    if (applyNakedPairs(work, cands)) {
+      pairCount++;
+      continue;
+    }
+
+    // 5. Hidden Pairs
+    if (applyHiddenPairs(work, cands)) {
+      pairCount++;
+      continue;
+    }
+
+    // 6. Naked Triples
+    if (applyNakedTriples(work, cands)) {
+      tripleCount++;
+      continue;
+    }
+
+    // 7. X-Wing
+    if (applyXWing(work, cands)) {
+      xWingCount++;
+      continue;
+    }
+
+    break;
   }
 
-  const givens = puzzle.reduce((acc, v) => acc + (v ? 1 : 0), 0);
-  const tier = empty > 0 ? 3 : (hiddenCount > 0 ? 2 : 1);
+  if (unsolvedBySingles === -1) unsolvedBySingles = empty;
+
+  let tier = 1;
+  let maxTechnique = 'naked-single';
+  if (empty > 0) {
+    tier = 4;
+    maxTechnique = 'advanced';
+  } else if (xWingCount > 0) {
+    tier = 4;
+    maxTechnique = 'x-wing';
+  } else if (tripleCount > 0) {
+    tier = 4;
+    maxTechnique = 'naked-triple';
+  } else if (pairCount > 0) {
+    tier = 3;
+    maxTechnique = 'pairs';
+  } else if (lockedCount > 0) {
+    tier = 3;
+    maxTechnique = 'locked-candidates';
+  } else if (hiddenCount > 0) {
+    tier = 2;
+    maxTechnique = 'hidden-single';
+  }
+
   return {
     givens,
     tier,
+    maxTechnique,
     nakedCount,
     hiddenCount,
-    unsolvedBySingles: empty,
+    lockedCount,
+    pairCount,
+    tripleCount,
+    xWingCount,
+    unsolvedBySingles,
+    unsolvedByLogic: empty,
     solvedLogically: empty === 0
   };
 }
@@ -346,7 +762,6 @@ function digOnce(solution, targetGivens, rng) {
 
   for (let p = 0; p < pairs.length && givens - 2 >= targetGivens; p++) {
     const [a, b] = pairs[p];
-    if (puzzle[a] === 0 || puzzle[b] === 0) continue;
     const savedA = puzzle[a];
     const savedB = puzzle[b];
     puzzle[a] = 0;
@@ -359,7 +774,8 @@ function digOnce(solution, targetGivens, rng) {
     }
   }
 
-  if (givens > targetGivens) {
+  // Only break 180-degree symmetry if still more than 2 clues above target
+  if (givens > targetGivens + 2) {
     const singles = Array.from({ length: 81 }, (_, i) => i);
     shuffleInPlace(singles, rng);
     for (let s = 0; s < singles.length && givens > targetGivens; s++) {
@@ -378,68 +794,123 @@ function digOnce(solution, targetGivens, rng) {
   return puzzle;
 }
 
+function scoreCandidateForMode(mode, rating, targetGivens) {
+  const cluePenalty = Math.abs(rating.givens - targetGivens) * 8;
+  const advancedCount = rating.lockedCount + rating.pairCount + rating.tripleCount + rating.xWingCount;
+
+  if (mode === 'easy') {
+    if (rating.tier === 1) return 300 - cluePenalty;
+    if (rating.tier === 2 && rating.hiddenCount <= 4) return 200 - rating.hiddenCount * 10 - cluePenalty;
+    return 100 - rating.tier * 30 - cluePenalty;
+  }
+
+  if (mode === 'medium') {
+    if (rating.tier === 2 && rating.hiddenCount >= 2) return 300 + Math.min(rating.hiddenCount, 12) * 4 - cluePenalty;
+    if (rating.tier === 3 && rating.solvedLogically && advancedCount <= 2) return 240 - cluePenalty;
+    return 120 - Math.abs(rating.tier - 2) * 50 - cluePenalty;
+  }
+
+  if (mode === 'daily') {
+    if ((rating.tier === 2 || rating.tier === 3) && rating.solvedLogically) {
+      return 320 + Math.min(rating.hiddenCount, 10) * 3 + advancedCount * 12 - cluePenalty;
+    }
+    return 140 - cluePenalty;
+  }
+
+  if (mode === 'hard') {
+    if (rating.tier === 3 && rating.solvedLogically) {
+      return 380 + advancedCount * 15 + Math.min(rating.hiddenCount, 10) * 2 - cluePenalty;
+    }
+    if (rating.tier === 2 && rating.hiddenCount >= 5) {
+      return 260 + Math.min(rating.hiddenCount, 15) * 3 - cluePenalty;
+    }
+    if (rating.tier === 4 && rating.solvedLogically) {
+      return 310 - cluePenalty;
+    }
+    return 120 - cluePenalty;
+  }
+
+  // expert: strongly prefer logically solvable tier 4 or rich tier 3 over opaque guesswork
+  if (rating.tier === 4 && rating.solvedLogically) {
+    return 460 + (rating.tripleCount + rating.xWingCount) * 25 + advancedCount * 10 - cluePenalty;
+  }
+  if (rating.tier === 3 && rating.solvedLogically) {
+    return 390 + advancedCount * 18 - cluePenalty;
+  }
+  if (rating.tier === 4) {
+    return 320 - Math.min(rating.unsolvedByLogic, 20) * 4 - cluePenalty;
+  }
+  return 180 + rating.tier * 40 - cluePenalty;
+}
+
 export function generatePuzzle(difficulty = 'easy', options = {}) {
   const mode = DIFF_KEYS.includes(difficulty) ? difficulty : 'easy';
+  const opts = options && typeof options === 'object' ? options : {};
   const targetGivens = TARGET_GIVENS[mode];
 
   let seed;
-  if (typeof options.seed === 'number') {
-    seed = options.seed >>> 0;
+  if (typeof opts.seed === 'number' && Number.isFinite(opts.seed)) {
+    seed = opts.seed >>> 0;
   } else if (mode === 'daily') {
-    const dateKey = options.dateKey || getDailyDateKey();
+    const dateKey = typeof opts.dateKey === 'string' && opts.dateKey ? opts.dateKey : getDailyDateKey();
     seed = hashDateKey(dateKey);
   } else {
-    seed = (Date.now() ^ Math.floor(Math.random() * 0xFFFFFFFF)) >>> 0;
+    seed = (Date.now() ^ Math.floor(Math.random() * 0x100000000)) >>> 0;
   }
 
   const rng = createRNG(seed);
-  const maxAttempts = mode === 'expert' ? 4 : mode === 'hard' ? 3 : 1;
+  const maxAttemptsMap = { easy: 4, medium: 6, daily: 8, hard: 12, expert: 16 };
+  const maxAttempts = maxAttemptsMap[mode];
   let best = null;
-  let bestScore = -1;
+  let bestScore = -Infinity;
 
   for (let attempt = 0; attempt < maxAttempts; attempt++) {
     const solution = generateFullSolution(rng);
     const puzzle = digOnce(solution, targetGivens, rng);
     const rating = ratePuzzle(puzzle);
-    const score =
-      rating.tier * 100 +
-      rating.unsolvedBySingles * 5 +
-      rating.hiddenCount * 2 -
-      Math.abs(rating.givens - targetGivens) * 10;
+    const score = scoreCandidateForMode(mode, rating, targetGivens);
 
     if (score > bestScore) {
       bestScore = score;
       best = { puzzle, solution, rating };
     }
-    if (mode === 'expert' && rating.tier === 3 && rating.givens <= targetGivens + 1) break;
-    if (mode === 'hard' && rating.tier >= 2 && rating.hiddenCount >= 3) break;
+
+    if (mode === 'easy' && rating.tier === 1) break;
+    if (mode === 'medium' && rating.tier === 2 && rating.hiddenCount >= 3) break;
+    if (mode === 'daily' && rating.tier >= 2 && rating.tier <= 3 && rating.solvedLogically && rating.hiddenCount >= 3) break;
+    if (mode === 'hard' && rating.tier === 3 && rating.solvedLogically) break;
+    if (mode === 'expert' && rating.tier === 4 && rating.solvedLogically && rating.givens <= targetGivens + 2) break;
   }
 
   return best;
 }
 
 export function computeConflictMask(board) {
-  const rowCounts = new Uint8Array(90);
-  const colCounts = new Uint8Array(90);
-  const boxCounts = new Uint8Array(90);
+  const conflicts = new Uint8Array(81);
+  if (!isValidBoardLike(board)) return conflicts;
+
+  const rowCounts = new Uint8Array(81);
+  const colCounts = new Uint8Array(81);
+  const boxCounts = new Uint8Array(81);
 
   for (let i = 0; i < 81; i++) {
     const v = board[i];
-    if (v >= 1 && v <= 9) {
-      rowCounts[CELL_ROW[i] * 10 + v]++;
-      colCounts[CELL_COL[i] * 10 + v]++;
-      boxCounts[CELL_BOX[i] * 10 + v]++;
+    if (isValidDigit(v)) {
+      const d = v - 1;
+      rowCounts[CELL_ROW[i] * 9 + d]++;
+      colCounts[CELL_COL[i] * 9 + d]++;
+      boxCounts[CELL_BOX[i] * 9 + d]++;
     }
   }
 
-  const conflicts = new Uint8Array(81);
   for (let i = 0; i < 81; i++) {
     const v = board[i];
-    if (v >= 1 && v <= 9) {
+    if (isValidDigit(v)) {
+      const d = v - 1;
       if (
-        rowCounts[CELL_ROW[i] * 10 + v] > 1 ||
-        colCounts[CELL_COL[i] * 10 + v] > 1 ||
-        boxCounts[CELL_BOX[i] * 10 + v] > 1
+        rowCounts[CELL_ROW[i] * 9 + d] > 1 ||
+        colCounts[CELL_COL[i] * 9 + d] > 1 ||
+        boxCounts[CELL_BOX[i] * 9 + d] > 1
       ) {
         conflicts[i] = 1;
       }
@@ -449,7 +920,9 @@ export function computeConflictMask(board) {
 }
 
 export function hasConflict(board, idx, digit) {
-  if (!digit) return false;
+  if (!isValidBoardLike(board) || !Number.isInteger(idx) || idx < 0 || idx >= 81 || !isValidDigit(digit)) {
+    return false;
+  }
   const peers = PEERS[idx];
   for (let i = 0; i < peers.length; i++) {
     if (board[peers[i]] === digit) return true;
@@ -458,12 +931,13 @@ export function hasConflict(board, idx, digit) {
 }
 
 export function getValidCandidatesMask(board, idx) {
+  if (!isValidBoardLike(board) || !Number.isInteger(idx) || idx < 0 || idx >= 81) return 0;
   if (board[idx] !== 0) return 0;
   let used = 0;
   const peers = PEERS[idx];
   for (let i = 0; i < peers.length; i++) {
     const v = board[peers[i]];
-    if (v >= 1 && v <= 9) {
+    if (isValidDigit(v)) {
       used |= 1 << (v - 1);
     }
   }
@@ -471,14 +945,20 @@ export function getValidCandidatesMask(board, idx) {
 }
 
 export function findSmartHint(board, solution, selectedIdx = -1) {
-  if (selectedIdx >= 0 && selectedIdx < 81 && board[selectedIdx] !== 0 && board[selectedIdx] !== solution[selectedIdx]) {
-    const r = CELL_ROW[selectedIdx] + 1;
-    const c = CELL_COL[selectedIdx] + 1;
+  if (!isValidBoardLike(board) || !isValidBoardLike(solution)) return null;
+  const safeSel = Number.isInteger(selectedIdx) && selectedIdx >= 0 && selectedIdx < 81 ? selectedIdx : -1;
+
+  if (safeSel >= 0 && board[safeSel] !== 0 && board[safeSel] !== solution[safeSel]) {
+    const r = CELL_ROW[safeSel] + 1;
+    const c = CELL_COL[safeSel] + 1;
     return {
       kind: 'fix',
-      idx: selectedIdx,
-      digit: solution[selectedIdx],
-      message: `Hint: Row ${r}, Col ${c} should be ${solution[selectedIdx]} (replaced incorrect ${board[selectedIdx]}).`
+      technique: 'Error Correction',
+      idx: safeSel,
+      digit: solution[safeSel],
+      unitCells: [safeSel],
+      clueMessage: `Check Row ${r}, Col ${c}: ${board[safeSel]} doesn't fit here. Tap Hint again to fix it.`,
+      message: `Hint: Row ${r}, Col ${c} should be ${solution[safeSel]} (replaced incorrect ${board[safeSel]}).`
     };
   }
   for (let i = 0; i < 81; i++) {
@@ -487,13 +967,17 @@ export function findSmartHint(board, solution, selectedIdx = -1) {
       const c = CELL_COL[i] + 1;
       return {
         kind: 'fix',
+        technique: 'Error Correction',
         idx: i,
         digit: solution[i],
+        unitCells: [i],
+        clueMessage: `Check Row ${r}, Col ${c}: ${board[i]} doesn't fit here. Tap Hint again to fix it.`,
         message: `Hint: Row ${r}, Col ${c} should be ${solution[i]} (replaced incorrect ${board[i]}).`
       };
     }
   }
 
+  // 1. Naked Single
   for (let i = 0; i < 81; i++) {
     if (board[i] !== 0) continue;
     const mask = getValidCandidatesMask(board, i);
@@ -503,13 +987,17 @@ export function findSmartHint(board, solution, selectedIdx = -1) {
       const c = CELL_COL[i] + 1;
       return {
         kind: 'naked-single',
+        technique: 'Naked Single',
         idx: i,
         digit,
+        unitCells: Array.from(PEERS[i]),
+        clueMessage: `Naked Single: Look at Row ${r}, Col ${c} — all other digits are blocked by its peers. Tap Hint again to place it.`,
         message: `Smart Hint (Naked Single): Row ${r}, Col ${c} has only one possible digit — ${digit}.`
       };
     }
   }
 
+  // 2. Hidden Single
   for (let u = 0; u < 27; u++) {
     const unit = UNITS[u];
     for (let d = 1; d <= 9; d++) {
@@ -534,16 +1022,45 @@ export function findSmartHint(board, solution, selectedIdx = -1) {
         const c = CELL_COL[target] + 1;
         return {
           kind: 'hidden-single',
+          technique: 'Hidden Single',
           idx: target,
           digit: d,
+          unitCells: Array.from(unit.cells),
+          clueMessage: `Hidden Single: Look closely at ${unit.type} ${unit.number} — one digit has only a single valid spot. Tap Hint again to place it.`,
           message: `Smart Hint (Hidden Single): In ${unit.type} ${unit.number}, ${d} can only go in Row ${r}, Col ${c}.`
         };
       }
     }
   }
 
-  let targetIdx = (selectedIdx >= 0 && selectedIdx < 81 && board[selectedIdx] === 0)
-    ? selectedIdx
+  // 3. Locked Candidates / Pairs leading to a single
+  const work = Int32Array.from(board);
+  const cands = buildCandidateMasks(work);
+  const lockedApplied = applyLockedCandidates(work, cands);
+  const pairApplied = !lockedApplied && applyNakedPairs(work, cands);
+  if (lockedApplied || pairApplied) {
+    const techName = lockedApplied ? 'Locked Candidates' : 'Naked Pair';
+    for (let i = 0; i < 81; i++) {
+      if (work[i] === 0 && POPCOUNT[cands[i]] === 1) {
+        const digit = bitToDigit(cands[i]);
+        const r = CELL_ROW[i] + 1;
+        const c = CELL_COL[i] + 1;
+        return {
+          kind: lockedApplied ? 'locked-candidates' : 'naked-pair',
+          technique: techName,
+          idx: i,
+          digit,
+          unitCells: Array.from(UNITS[18 + CELL_BOX[i]].cells),
+          clueMessage: `${techName}: Eliminations in Box ${CELL_BOX[i] + 1} narrow Row ${r}, Col ${c} to one digit. Tap Hint again to place it.`,
+          message: `Smart Hint (${techName}): After candidate elimination, Row ${r}, Col ${c} must be ${digit}.`
+        };
+      }
+    }
+  }
+
+  // 4. Direct Reveal Fallback
+  const targetIdx = (safeSel >= 0 && board[safeSel] === 0)
+    ? safeSel
     : board.findIndex((v) => v === 0);
 
   if (targetIdx === -1) return null;
@@ -551,8 +1068,11 @@ export function findSmartHint(board, solution, selectedIdx = -1) {
   const c = CELL_COL[targetIdx] + 1;
   return {
     kind: 'reveal',
+    technique: 'Direct Reveal',
     idx: targetIdx,
     digit: solution[targetIdx],
+    unitCells: [targetIdx],
+    clueMessage: `Advanced Step: Focus on Row ${r}, Col ${c}. Tap Hint again to reveal its digit.`,
     message: `Reveal: Placed ${solution[targetIdx]} at Row ${r}, Col ${c}.`
   };
 }

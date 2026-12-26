@@ -7,6 +7,7 @@ import { DIFF_KEYS } from './engine.js';
 export const STORAGE_KEY = 'pure_sudoku_m3_state_v1';
 export const SCHEMA_VERSION = 2;
 export const MAX_PERSISTED_HISTORY = 50;
+export const MAX_HINTS = 3;
 
 const VALID_THEMES = ['light', 'dark'];
 const VALID_ACCENTS = ['indigo', 'emerald', 'amber'];
@@ -42,6 +43,7 @@ export function createDefaultSettings(prefersDark = false) {
     highlightSame: true,
     highlightPeers: true,
     autoPruneNotes: true,
+    showTimer: true,
     sound: true,
     haptics: true
   };
@@ -51,12 +53,18 @@ export function normalizeStats(raw) {
   const fresh = createFreshStats();
   if (!raw || typeof raw !== 'object') return fresh;
 
-  fresh.played = Number.isFinite(raw.played) && raw.played >= 0 ? Math.floor(raw.played) : 0;
-  fresh.won = Number.isFinite(raw.won) && raw.won >= 0 ? Math.floor(raw.won) : 0;
-  fresh.streak = Number.isFinite(raw.streak) && raw.streak >= 0 ? Math.floor(raw.streak) : 0;
-  fresh.bestStreak = Number.isFinite(raw.bestStreak) && raw.bestStreak >= 0
+  const played = Number.isFinite(raw.played) && raw.played >= 0 ? Math.floor(raw.played) : 0;
+  const rawWon = Number.isFinite(raw.won) && raw.won >= 0 ? Math.floor(raw.won) : 0;
+  const won = Math.min(rawWon, played);
+  const streak = Number.isFinite(raw.streak) && raw.streak >= 0 ? Math.floor(raw.streak) : 0;
+  const rawBestStreak = Number.isFinite(raw.bestStreak) && raw.bestStreak >= 0
     ? Math.floor(raw.bestStreak)
-    : fresh.streak;
+    : streak;
+
+  fresh.played = played;
+  fresh.won = won;
+  fresh.streak = streak;
+  fresh.bestStreak = Math.max(rawBestStreak, streak);
   fresh.lastCompletedDailyDate = typeof raw.lastCompletedDailyDate === 'string'
     ? raw.lastCompletedDailyDate
     : null;
@@ -64,17 +72,32 @@ export function normalizeStats(raw) {
   for (const k of DIFF_KEYS) {
     const src = raw.byDifficulty && typeof raw.byDifficulty === 'object' ? raw.byDifficulty[k] : null;
     if (src && typeof src === 'object') {
+      const dPlayed = Number.isFinite(src.played) && src.played >= 0 ? Math.floor(src.played) : 0;
+      const dWon = Math.min(
+        Number.isFinite(src.won) && src.won >= 0 ? Math.floor(src.won) : 0,
+        dPlayed
+      );
+      const dStreak = Number.isFinite(src.streak) && src.streak >= 0 ? Math.floor(src.streak) : 0;
+      const dBestStreak = Number.isFinite(src.bestStreak) && src.bestStreak >= 0
+        ? Math.floor(src.bestStreak)
+        : dStreak;
+
       fresh.byDifficulty[k] = {
-        played: Number.isFinite(src.played) && src.played >= 0 ? Math.floor(src.played) : 0,
-        won: Number.isFinite(src.won) && src.won >= 0 ? Math.floor(src.won) : 0,
-        streak: Number.isFinite(src.streak) && src.streak >= 0 ? Math.floor(src.streak) : 0,
-        bestStreak: Number.isFinite(src.bestStreak) && src.bestStreak >= 0 ? Math.floor(src.bestStreak) : 0,
+        played: dPlayed,
+        won: dWon,
+        streak: dStreak,
+        bestStreak: Math.max(dBestStreak, dStreak),
         bestTime: typeof src.bestTime === 'number' && Number.isFinite(src.bestTime) && src.bestTime >= 0
           ? Math.floor(src.bestTime)
           : null,
         totalTime: Number.isFinite(src.totalTime) && src.totalTime >= 0 ? Math.floor(src.totalTime) : 0
       };
-    } else if (raw.bestTimes && typeof raw.bestTimes[k] === 'number' && raw.bestTimes[k] >= 0) {
+    } else if (
+      raw.bestTimes &&
+      typeof raw.bestTimes[k] === 'number' &&
+      Number.isFinite(raw.bestTimes[k]) &&
+      raw.bestTimes[k] >= 0
+    ) {
       fresh.byDifficulty[k].bestTime = Math.floor(raw.bestTimes[k]);
     }
   }
@@ -92,6 +115,7 @@ export function normalizeSettings(raw, prefersDark = false) {
     highlightSame: typeof raw.highlightSame === 'boolean' ? raw.highlightSame : defaults.highlightSame,
     highlightPeers: typeof raw.highlightPeers === 'boolean' ? raw.highlightPeers : defaults.highlightPeers,
     autoPruneNotes: typeof raw.autoPruneNotes === 'boolean' ? raw.autoPruneNotes : defaults.autoPruneNotes,
+    showTimer: typeof raw.showTimer === 'boolean' ? raw.showTimer : defaults.showTimer,
     sound: typeof raw.sound === 'boolean' ? raw.sound : defaults.sound,
     haptics: typeof raw.haptics === 'boolean' ? raw.haptics : defaults.haptics
   };
@@ -102,6 +126,15 @@ function isIntArray81(arr, min, max) {
   for (let i = 0; i < 81; i++) {
     const v = arr[i];
     if (typeof v !== 'number' || !Number.isInteger(v) || v < min || v > max) return false;
+  }
+  return true;
+}
+
+function areBoardArraysConsistent(givens, board, solution) {
+  for (let i = 0; i < 81; i++) {
+    if (givens[i] !== 0) {
+      if (givens[i] !== solution[i] || board[i] !== givens[i]) return false;
+    }
   }
   return true;
 }
@@ -129,51 +162,88 @@ function sanitizeHistory(raw) {
   return out;
 }
 
+function sanitizeSavedSlot(slot) {
+  if (!slot || typeof slot !== 'object' || slot.gameOver) return null;
+  if (
+    !isIntArray81(slot.board, 0, 9) ||
+    !isIntArray81(slot.givens, 0, 9) ||
+    !isIntArray81(slot.solution, 1, 9) ||
+    !isIntArray81(slot.notes, 0, 511) ||
+    !areBoardArraysConsistent(slot.givens, slot.board, slot.solution)
+  ) {
+    return null;
+  }
+  let selectedIdx = Number.isInteger(slot.selectedIdx) && slot.selectedIdx >= 0 && slot.selectedIdx < 81
+    ? slot.selectedIdx
+    : slot.board.findIndex((v, i) => !v && !slot.givens[i]);
+  if (selectedIdx < 0) selectedIdx = 0;
+
+  return {
+    difficulty: DIFF_KEYS.includes(slot.difficulty) ? slot.difficulty : 'easy',
+    dateKey: typeof slot.dateKey === 'string' ? slot.dateKey : null,
+    givens: slot.givens.slice(),
+    board: slot.board.slice(),
+    solution: slot.solution.slice(),
+    notes: slot.notes.slice(),
+    mistakes: Number.isInteger(slot.mistakes) && slot.mistakes >= 0 ? slot.mistakes : 0,
+    hintsLeft: Number.isInteger(slot.hintsLeft) && slot.hintsLeft >= 0
+      ? Math.min(MAX_HINTS, slot.hintsLeft)
+      : MAX_HINTS,
+    seconds: Number.isFinite(slot.seconds) && slot.seconds >= 0 ? Math.floor(slot.seconds) : 0,
+    hasMadeMove: Boolean(slot.hasMadeMove),
+    notesMode: Boolean(slot.notesMode),
+    unrankedContinue: Boolean(slot.unrankedContinue),
+    selectedIdx,
+    history: sanitizeHistory(slot.history),
+    redoStack: sanitizeHistory(slot.redoStack)
+  };
+}
+
 export function validateSavedState(data, prefersDark = false) {
   if (!data || typeof data !== 'object') return null;
+  if (typeof data.version === 'number' && data.version > SCHEMA_VERSION) {
+    return null;
+  }
 
   const settings = normalizeSettings(data.settings, prefersDark);
   const stats = normalizeStats(data.stats);
   const difficulty = DIFF_KEYS.includes(data.difficulty) ? data.difficulty : 'easy';
+  const savedSlots = {
+    standard: sanitizeSavedSlot(data.savedSlots?.standard),
+    daily: sanitizeSavedSlot(data.savedSlots?.daily)
+  };
 
-  const hasValidBoard =
-    !data.gameOver &&
-    isIntArray81(data.board, 0, 9) &&
-    isIntArray81(data.givens, 0, 9) &&
-    isIntArray81(data.solution, 1, 9) &&
-    isIntArray81(data.notes, 0, 511);
-
-  if (!hasValidBoard) {
+  const activeSlot = sanitizeSavedSlot(data);
+  if (!activeSlot) {
     return {
       restoredGame: false,
       difficulty,
       settings,
-      stats
+      stats,
+      savedSlots
     };
   }
-
-  let selectedIdx = Number.isInteger(data.selectedIdx) && data.selectedIdx >= 0 && data.selectedIdx < 81
-    ? data.selectedIdx
-    : data.board.findIndex((v, i) => !v && !data.givens[i]);
-  if (selectedIdx < 0) selectedIdx = 0;
 
   return {
     restoredGame: true,
     difficulty,
-    givens: data.givens.slice(),
-    board: data.board.slice(),
-    solution: data.solution.slice(),
-    notes: data.notes.slice(),
-    mistakes: Number.isInteger(data.mistakes) && data.mistakes >= 0 ? data.mistakes : 0,
-    hintsLeft: Number.isInteger(data.hintsLeft) && data.hintsLeft >= 0 ? data.hintsLeft : 3,
-    seconds: Number.isFinite(data.seconds) && data.seconds >= 0 ? Math.floor(data.seconds) : 0,
-    hasMadeMove: Boolean(data.hasMadeMove),
-    notesMode: Boolean(data.notesMode),
-    selectedIdx,
-    history: sanitizeHistory(data.history),
-    redoStack: sanitizeHistory(data.redoStack),
+    givens: activeSlot.givens,
+    board: activeSlot.board,
+    solution: activeSlot.solution,
+    notes: activeSlot.notes,
+    mistakes: activeSlot.mistakes,
+    hintsLeft: activeSlot.hintsLeft,
+    seconds: activeSlot.seconds,
+    hasMadeMove: activeSlot.hasMadeMove,
+    notesMode: activeSlot.notesMode,
+    unrankedContinue: activeSlot.unrankedContinue,
+    selectedIdx: activeSlot.selectedIdx,
+    history: activeSlot.history,
+    redoStack: activeSlot.redoStack,
+    dateKey: activeSlot.dateKey,
     settings,
-    stats
+    stats,
+    savedSlots
   };
 }
 
@@ -193,19 +263,22 @@ export function persistState(storage, state) {
     const payload = {
       version: SCHEMA_VERSION,
       difficulty: state.difficulty,
+      dateKey: state.dailyDateKey || null,
       givens: state.givens,
       board: state.board,
       solution: state.solution,
       notes: state.notes,
       mistakes: state.mistakes,
-      hintsLeft: state.hintsLeft,
+      hintsLeft: Math.min(MAX_HINTS, Math.max(0, state.hintsLeft || 0)),
       seconds: state.seconds,
       gameOver: state.gameOver,
       hasMadeMove: state.hasMadeMove,
       notesMode: state.notesMode,
+      unrankedContinue: Boolean(state.unrankedContinue),
       selectedIdx: state.selectedIdx,
-      history: state.history.slice(-MAX_PERSISTED_HISTORY),
-      redoStack: state.redoStack.slice(-MAX_PERSISTED_HISTORY),
+      history: (state.history || []).slice(-MAX_PERSISTED_HISTORY),
+      redoStack: (state.redoStack || []).slice(-MAX_PERSISTED_HISTORY),
+      savedSlots: state.savedSlots || { standard: null, daily: null },
       settings: state.settings,
       stats: state.stats
     };

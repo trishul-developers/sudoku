@@ -51,33 +51,38 @@
       <button class="diff-chip" data-diff="medium" aria-pressed="false">Medium</button>
       <button class="diff-chip" data-diff="hard" aria-pressed="false">Hard</button>
       <button class="diff-chip" data-diff="expert" aria-pressed="false">Expert</button>
-      <button class="diff-chip" data-diff="daily" aria-pressed="false">Daily</button>
+      <button class="diff-chip" data-diff="daily" id="chip-daily" aria-pressed="false">Daily</button>
     </nav>
 
-    <!-- Compact Status Strip -->
-    <section class="status-strip" aria-label="Game Status">
-      <div class="stat-pill">
-        <span class="visually-hidden">Elapsed time: </span>
-        <svg aria-hidden="true" focusable="false" viewBox="0 0 24 24"><path d="M9 2h6v2H9zM12 5a9 9 0 1 0 9 9 9.01 9.01 0 0 0-9-9zm0 16a7 7 0 1 1 7-7 7.01 7.01 0 0 1-7 7zm1-13h-2v7l4.4 2.6 1-1.6-3.4-2z"/></svg>
-        <span class="stat-value" id="timer-display">00:00</span>
+    <!-- Compact Status Strip + Linear Progress Bar -->
+    <div class="status-group">
+      <section class="status-strip" aria-label="Game Status">
+        <div class="stat-pill" id="timer-pill">
+          <span class="visually-hidden">Elapsed time: </span>
+          <svg aria-hidden="true" focusable="false" viewBox="0 0 24 24"><path d="M9 2h6v2H9zM12 5a9 9 0 1 0 9 9 9.01 9.01 0 0 0-9-9zm0 16a7 7 0 1 1 7-7 7.01 7.01 0 0 1-7 7zm1-13h-2v7l4.4 2.6 1-1.6-3.4-2z"/></svg>
+          <span class="stat-value" id="timer-display">00:00</span>
+        </div>
+        <div class="stat-pill">
+          <span class="visually-hidden">Mistakes: </span>
+          <svg aria-hidden="true" focusable="false" viewBox="0 0 24 24"><path d="M12 2a10 10 0 1 0 0 20 10 10 0 0 0 0-20zm0 2a8 8 0 1 1 0 16 8 8 0 0 1 0-16zm3.5 4.9L12 12.4 8.5 8.9 7.1 10.3l3.5 3.5-3.5 3.5 1.4 1.4 3.5-3.5 3.5 3.5 1.4-1.4-3.5-3.5 3.5-3.5z"/></svg>
+          <span class="stat-value" id="mistakes-display">0 / 3</span>
+        </div>
+        <div class="stat-pill">
+          <span class="visually-hidden">Hints remaining: </span>
+          <svg aria-hidden="true" focusable="false" viewBox="0 0 24 24"><path d="M12 2a7 7 0 0 0-4 12.74V17h8v-2.26A7 7 0 0 0 12 2zm2 11.7V15h-4v-1.3a5 5 0 1 1 4 0zM9 19h6v2H9z"/></svg>
+          <span class="stat-value" id="hints-display">3</span>
+        </div>
+        <button class="pause-mini-btn" id="btn-pause" title="Pause Game (P)" aria-label="Pause Game">
+          <svg id="icon-pause" aria-hidden="true" focusable="false" viewBox="0 0 24 24"><path d="M6 19h4V5H6v14zm8-14v14h4V5h-4z"/></svg>
+        </button>
+        <span id="progress-display" class="visually-hidden" aria-live="off">0%</span>
+      </section>
+      <div class="progress-track" id="progress-track" aria-hidden="true">
+        <div class="progress-fill" id="progress-fill"></div>
       </div>
-      <div class="stat-pill">
-        <span class="visually-hidden">Mistakes: </span>
-        <svg aria-hidden="true" focusable="false" viewBox="0 0 24 24"><path d="M12 2a10 10 0 1 0 0 20 10 10 0 0 0 0-20zm0 2a8 8 0 1 1 0 16 8 8 0 0 1 0-16zm3.5 4.9L12 12.4 8.5 8.9 7.1 10.3l3.5 3.5-3.5 3.5 1.4 1.4 3.5-3.5 3.5 3.5 1.4-1.4-3.5-3.5 3.5-3.5z"/></svg>
-        <span class="stat-value" id="mistakes-display">0 / 3</span>
-      </div>
-      <div class="stat-pill">
-        <span class="visually-hidden">Hints remaining: </span>
-        <svg aria-hidden="true" focusable="false" viewBox="0 0 24 24"><path d="M12 2a7 7 0 0 0-4 12.74V17h8v-2.26A7 7 0 0 0 12 2zm2 11.7V15h-4v-1.3a5 5 0 1 1 4 0zM9 19h6v2H9z"/></svg>
-        <span class="stat-value" id="hints-display">3</span>
-      </div>
-      <button class="pause-mini-btn" id="btn-pause" title="Pause Game" aria-label="Pause Game">
-        <svg id="icon-pause" aria-hidden="true" focusable="false" viewBox="0 0 24 24"><path d="M6 19h4V5H6v14zm8-14v14h4V5h-4z"/></svg>
-      </button>
-      <span id="progress-display" class="visually-hidden" aria-live="off">0%</span>
-    </section>
+    </div>
 
-    <!-- Contextual Feedback & Logical Hint Banner -->
+    <!-- Contextual Feedback & Smart Hint Banner -->
     <div class="info-banner" id="info-banner" role="status" aria-live="polite">
       <span id="info-banner-text">Select any cell or tap a number to begin.</span>
       <button class="banner-action-btn" id="btn-sw-update" hidden>Reload</button>
@@ -93,16 +98,17 @@
           <svg class="pause-overlay-icon" aria-hidden="true" focusable="false" viewBox="0 0 24 24"><path d="M12 2C6.48 2 2 6.48 2 12s4.48 10 10 10 10-4.48 10-10S17.52 2 12 2zm-1 14H9V8h2v8zm4 0h-2V8h2v8z"/></svg>
           <h2 class="pause-overlay-title">Game Paused</h2>
           <p class="pause-overlay-copy">
-            Board hidden to keep your solve fair. Your puzzle is paused. Resume when you are ready.
+            Board hidden to keep your solve fair. Resume whenever you are ready.
           </p>
-          <button class="md-btn md-btn-primary" id="btn-resume">Resume Puzzle</button>
+          <div class="pause-actions">
+            <button class="md-btn md-btn-primary" id="btn-resume">Resume Puzzle</button>
+            <button class="md-btn md-btn-tonal" id="btn-restart-puzzle">Restart Same Puzzle</button>
+          </div>
         </div>
       </main>
 
-      <!-- Controls Pane (DOM order matches visual order: Numpad -> Toolbar -> Bottom Bar) -->
+      <!-- Controls Pane (Thumb-Ergonomic Order: Toolbar -> Mode Pills -> Numpad at Bottom) -->
       <div class="controls-pane">
-        <section class="numpad" id="numpad" aria-label="Number Pad"></section>
-
         <section class="toolbar" aria-label="Puzzle Actions">
           <button class="tool-btn" id="btn-undo" title="Undo (Ctrl+Z) — mistake and hint counts are not refunded">
             <svg aria-hidden="true" focusable="false" viewBox="0 0 24 24"><path d="M12.5 8c-2.65 0-5.05.99-6.9 2.6L2 7v9h9l-3.62-3.62c1.39-1.16 3.16-1.88 5.12-1.88 3.54 0 6.55 2.31 7.6 5.5l2.37-.78C21.08 11.03 17.15 8 12.5 8z"/></svg>
@@ -121,21 +127,23 @@
             <svg aria-hidden="true" focusable="false" viewBox="0 0 24 24"><path d="M3 17.25V21h3.75L17.81 9.94l-3.75-3.75L3 17.25zM20.71 7.04a.996.996 0 0 0 0-1.41l-2.34-2.34a.996.996 0 0 0-1.41 0l-1.83 1.83 3.75 3.75 1.83-1.83z"/></svg>
             <span>Notes</span>
           </button>
-          <button class="tool-btn" id="btn-hint" title="Hint or reveal a number (H)">
+          <button class="tool-btn" id="btn-hint" title="Smart Hint (H): tap once for a clue, tap again to place">
             <span class="tool-badge" id="hint-badge">3</span>
             <svg aria-hidden="true" focusable="false" viewBox="0 0 24 24"><path d="M9 21c0 .55.45 1 1 1h4c.55 0 1-.45 1-1v-1H9v1zm3-19C8.14 2 5 5.14 5 9c0 2.38 1.19 4.47 3 5.74V17c0 .55.45 1 1 1h6c.55 0 1-.45 1-1v-2.26c1.81-1.27 3-3.36 3-5.74 0-3.86-3.14-7-7-7z"/></svg>
-            <span>Hint</span>
+            <span id="hint-label">Hint</span>
           </button>
         </section>
 
         <div class="bottom-bar">
-          <button class="md-btn md-btn-tonal" id="btn-fast-mode" title="Choose a number, then tap cells to fill it">
+          <button class="md-btn md-btn-tonal" id="btn-fast-mode" title="Choose a number, then tap cells to fill it (F)">
             <span>Choose Cell First</span>
           </button>
-          <button class="md-btn md-btn-tonal" id="btn-auto-notes" title="Compute all valid pencil candidates for empty cells">
+          <button class="md-btn md-btn-tonal" id="btn-auto-notes" title="Compute valid pencil candidates for empty cells">
             <span>Auto-Notes</span>
           </button>
         </div>
+
+        <section class="numpad" id="numpad" aria-label="Number Pad"></section>
       </div>
     </div>
   </div>
@@ -159,20 +167,24 @@
         <button class="stats-filter-chip" data-stat-diff="daily" role="tab" aria-selected="false" tabindex="-1">Daily</button>
       </div>
 
-      <div class="stats-grid">
+      <div class="stats-grid stats-grid-five">
         <div class="stat-card">
           <span class="stat-card-val" id="stat-played">0</span>
-          <span class="stat-card-lbl" id="lbl-stat-played">Games Played</span>
+          <span class="stat-card-lbl" id="lbl-stat-played">Played</span>
         </div>
         <div class="stat-card">
           <span class="stat-card-val" id="stat-won">0</span>
-          <span class="stat-card-lbl" id="lbl-stat-won">Puzzles Solved</span>
+          <span class="stat-card-lbl" id="lbl-stat-won">Solved</span>
         </div>
         <div class="stat-card">
           <span class="stat-card-val" id="stat-streak">0</span>
-          <span class="stat-card-lbl" id="lbl-stat-streak">Current Streak</span>
+          <span class="stat-card-lbl" id="lbl-stat-streak">Streak</span>
         </div>
         <div class="stat-card">
+          <span class="stat-card-val" id="stat-best-streak">0</span>
+          <span class="stat-card-lbl" id="lbl-stat-best-streak">Best Streak</span>
+        </div>
+        <div class="stat-card stat-card-wide">
           <span class="stat-card-val" id="stat-best-time">--:--</span>
           <span class="stat-card-lbl" id="lbl-stat-best">Best Time</span>
         </div>
@@ -201,7 +213,7 @@
     </div>
   </div>
 
-  <!-- MODAL: SETTINGS (Color Theme placed last in DOM to match visual order) -->
+  <!-- MODAL: SETTINGS -->
   <div class="modal-backdrop" id="modal-settings" role="dialog" aria-modal="true" aria-labelledby="title-settings">
     <div class="modal-card">
       <div class="modal-header">
@@ -214,7 +226,16 @@
       <div class="settings-list">
         <div class="setting-row">
           <div class="setting-info">
-            <span class="setting-title">Limit Mistakes</span>
+            <span class="setting-title">Check Mistakes Immediately</span>
+            <span class="setting-desc">Flag wrong digits right away instead of manual solving</span>
+          </div>
+          <button class="switch on" id="toggle-check-mistakes" role="switch" aria-checked="true" aria-label="Toggle Immediate Mistake Checking"></button>
+        </div>
+
+        <div class="setting-row setting-row-sub" id="row-mistake-limit">
+          <div class="setting-info">
+            <span class="setting-title">Limit Mistakes (3 Max)</span>
+            <span class="setting-desc">End ranked run after 3 wrong placements (requires immediate check)</span>
           </div>
           <button class="switch on" id="toggle-mistake-limit" role="switch" aria-checked="true" aria-label="Toggle Mistake Limit"></button>
         </div>
@@ -222,6 +243,7 @@
         <div class="setting-row">
           <div class="setting-info">
             <span class="setting-title">Highlight Matches</span>
+            <span class="setting-desc">Emphasize identical digits and matching pencil notes</span>
           </div>
           <button class="switch on" id="toggle-highlight-same" role="switch" aria-checked="true" aria-label="Toggle Highlight Identical Numbers"></button>
         </div>
@@ -229,6 +251,7 @@
         <div class="setting-row">
           <div class="setting-info">
             <span class="setting-title">Highlight Peers</span>
+            <span class="setting-desc">Shade the active row, column, and 3×3 box</span>
           </div>
           <button class="switch on" id="toggle-highlight-peers" role="switch" aria-checked="true" aria-label="Toggle Highlight Peers"></button>
         </div>
@@ -236,13 +259,23 @@
         <div class="setting-row">
           <div class="setting-info">
             <span class="setting-title">Auto-Prune Notes</span>
+            <span class="setting-desc">Remove placed digits from peer pencil marks automatically</span>
           </div>
           <button class="switch on" id="toggle-auto-prune" role="switch" aria-checked="true" aria-label="Toggle Auto Remove Notes"></button>
         </div>
 
         <div class="setting-row">
           <div class="setting-info">
+            <span class="setting-title">Show Timer</span>
+            <span class="setting-desc">Display the elapsed clock during play (times still save)</span>
+          </div>
+          <button class="switch on" id="toggle-show-timer" role="switch" aria-checked="true" aria-label="Toggle Timer Display"></button>
+        </div>
+
+        <div class="setting-row">
+          <div class="setting-info">
             <span class="setting-title">Game Sounds</span>
+            <span class="setting-desc">Subtle tactile tones for taps, notes, and completions</span>
           </div>
           <button class="switch on" id="toggle-sound" role="switch" aria-checked="true" aria-label="Toggle Sound"></button>
         </div>
@@ -250,20 +283,15 @@
         <div class="setting-row">
           <div class="setting-info">
             <span class="setting-title">Vibration</span>
+            <span class="setting-desc">Haptic feedback for placements and errors</span>
           </div>
           <button class="switch on" id="toggle-haptics" role="switch" aria-checked="true" aria-label="Toggle Vibration"></button>
         </div>
 
         <div class="setting-row">
           <div class="setting-info">
-            <span class="setting-title">Check Mistakes Immediately</span>
-          </div>
-          <button class="switch on" id="toggle-check-mistakes" role="switch" aria-checked="true" aria-label="Toggle Immediate Mistake Checking"></button>
-        </div>
-
-        <div class="setting-row">
-          <div class="setting-info">
             <span class="setting-title">Color Theme</span>
+            <span class="setting-desc">Material 3 accent palette</span>
           </div>
           <div class="accent-picker">
             <button class="accent-swatch active" data-accent-pick="indigo" aria-label="Indigo Theme"></button>
@@ -284,9 +312,10 @@
   <div class="modal-backdrop" id="modal-endgame" role="dialog" aria-modal="true" aria-labelledby="title-endgame">
     <div class="modal-card modal-card-centered">
       <div class="endgame-badge" id="endgame-badge">✓</div>
+      <span class="best-pill" id="end-best-pill" hidden>★ New Personal Best!</span>
       <h2 class="modal-title" id="title-endgame">Puzzle Solved!</h2>
       <p class="endgame-subtitle" id="endgame-subtitle">
-        Clean deduction and zero wasted resources.
+        Flawless solve with zero mistakes and zero hints.
       </p>
       <div class="stats-grid">
         <div class="stat-card">
@@ -297,9 +326,19 @@
           <span class="stat-card-val" id="end-diff">Easy</span>
           <span class="stat-card-lbl">Difficulty</span>
         </div>
+        <div class="stat-card">
+          <span class="stat-card-val" id="end-mistakes">0</span>
+          <span class="stat-card-lbl">Mistakes</span>
+        </div>
+        <div class="stat-card">
+          <span class="stat-card-val" id="end-hints">0</span>
+          <span class="stat-card-lbl">Hints Used</span>
+        </div>
       </div>
-      <div class="modal-actions-center">
+      <div class="modal-actions-center modal-actions-wrap">
         <button class="md-btn md-btn-tonal" id="btn-end-close">Review Board</button>
+        <button class="md-btn md-btn-tonal" id="btn-end-continue" hidden>Keep Playing (Unranked)</button>
+        <button class="md-btn md-btn-tonal" id="btn-end-share" hidden>Share Result</button>
         <button class="md-btn md-btn-primary" id="btn-end-new">Play Another</button>
       </div>
     </div>
