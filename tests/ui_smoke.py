@@ -45,10 +45,13 @@ class PureSudokuUiSmokeTest(unittest.TestCase):
                 page, errors = self._open_page(width, height)
                 layout = page.evaluate('''() => ({
                   board: document.querySelector('.board-wrapper').getBoundingClientRect().width,
+                  shell: document.getElementById('app-shell').getBoundingClientRect().width,
                   key: document.querySelector('.num-btn').getBoundingClientRect().width,
                   horizontalScroll: document.documentElement.scrollWidth - innerWidth
                 })''')
                 self.assertGreaterEqual(layout['board'], 220)
+                if height > width:
+                    self.assertGreaterEqual(layout['board'], layout['shell'] - 2)
                 self.assertLessEqual(layout['horizontalScroll'], 1)
 
                 pad = page.locator('.num-btn').evaluate_all(

@@ -84,7 +84,8 @@ body {
   flex-shrink: 0;
 }
 
-.brand-logo img {
+.brand-logo img,
+.brand-logo svg {
   width: 100%;
   height: 100%;
   display: block;
@@ -1153,8 +1154,22 @@ body {
 }
 
 /* ==========================================================================
-   RESPONSIVE BREAKPOINTS (5+4 MOBILE NUMPAD & LANDSCAPE SPLIT)
+   RESPONSIVE BREAKPOINTS (FULL-WIDTH PORTRAIT BOARD, 5+4 NUMPAD & LANDSCAPE)
    ========================================================================== */
+@media (orientation: portrait), (max-width: 540px) {
+  .board-wrapper {
+    width: 100%;
+  }
+
+  .cell {
+    font-size: clamp(1rem, 5.4vw, 1.75rem);
+  }
+
+  .note-item {
+    font-size: clamp(0.45rem, 2.2vw, 0.68rem);
+  }
+}
+
 @media (max-width: 419px) {
   .numpad {
     grid-template-columns: repeat(5, minmax(0, 1fr));
@@ -1162,14 +1177,14 @@ body {
   }
 
   .num-btn {
-    min-height: 48px;
+    min-height: 44px;
   }
 }
 
 @media (max-width: 430px) {
   body {
-    padding-left: max(7px, env(safe-area-inset-left, 0px));
-    padding-right: max(7px, env(safe-area-inset-right, 0px));
+    padding-left: max(6px, env(safe-area-inset-left, 0px));
+    padding-right: max(6px, env(safe-area-inset-right, 0px));
   }
 
   .app-shell {
@@ -1227,7 +1242,12 @@ body {
 
   .tool-btn {
     font-size: 0.66rem;
-    min-height: 45px;
+    min-height: 44px;
+  }
+
+  .bottom-bar .md-btn {
+    min-height: 40px;
+    padding: 6px 12px;
   }
 }
 
