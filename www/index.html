@@ -80,11 +80,6 @@
           <svg aria-hidden="true" focusable="false" viewBox="0 0 24 24"><path d="M12 2a10 10 0 1 0 0 20 10 10 0 0 0 0-20zm0 2a8 8 0 1 1 0 16 8 8 0 0 1 0-16zm3.5 4.9L12 12.4 8.5 8.9 7.1 10.3l3.5 3.5-3.5 3.5 1.4 1.4 3.5-3.5 3.5 3.5 1.4-1.4-3.5-3.5 3.5-3.5z"/></svg>
           <span class="stat-value" id="mistakes-display">0 / 3</span>
         </div>
-        <div class="stat-pill">
-          <span class="visually-hidden">Hints remaining: </span>
-          <svg aria-hidden="true" focusable="false" viewBox="0 0 24 24"><path d="M12 2a7 7 0 0 0-4 12.74V17h8v-2.26A7 7 0 0 0 12 2zm2 11.7V15h-4v-1.3a5 5 0 1 1 4 0zM9 19h6v2H9z"/></svg>
-          <span class="stat-value" id="hints-display">3</span>
-        </div>
         <button class="pause-mini-btn" id="btn-pause" title="Pause Game (P)" aria-label="Pause Game">
           <svg id="icon-pause" aria-hidden="true" focusable="false" viewBox="0 0 24 24"><path d="M6 19h4V5H6v14zm8-14v14h4V5h-4z"/></svg>
         </button>
@@ -96,8 +91,8 @@
     </div>
 
     <!-- Contextual Feedback & Smart Hint Banner -->
-    <div class="info-banner" id="info-banner" role="status" aria-live="polite">
-      <span id="info-banner-text">Select any cell or tap a number to begin.</span>
+    <div class="info-banner" id="info-banner" role="status" aria-live="polite" hidden>
+      <span id="info-banner-text"></span>
       <button class="banner-action-btn" id="btn-sw-update" hidden>Reload</button>
     </div>
 
@@ -120,16 +115,12 @@
         </div>
       </main>
 
-      <!-- Controls Pane (Thumb-Ergonomic Order: Toolbar -> Mode Pills -> Numpad at Bottom) -->
+      <!-- Controls Pane (Thumb-Ergonomic Order: Single Toolbar -> Numpad) -->
       <div class="controls-pane">
         <section class="toolbar" aria-label="Puzzle Actions">
           <button class="tool-btn" id="btn-undo" title="Undo (Ctrl+Z) — mistake and hint counts are not refunded">
             <svg aria-hidden="true" focusable="false" viewBox="0 0 24 24"><path d="M12.5 8c-2.65 0-5.05.99-6.9 2.6L2 7v9h9l-3.62-3.62c1.39-1.16 3.16-1.88 5.12-1.88 3.54 0 6.55 2.31 7.6 5.5l2.37-.78C21.08 11.03 17.15 8 12.5 8z"/></svg>
             <span>Undo</span>
-          </button>
-          <button class="tool-btn" id="btn-redo" title="Redo (Ctrl+Y) — mistake and hint counts are not refunded">
-            <svg aria-hidden="true" focusable="false" viewBox="0 0 24 24"><path d="M18.4 10.6C16.55 8.99 14.15 8 11.5 8c-4.65 0-8.58 3.03-9.96 7.22L3.9 16a8.002 8.002 0 0 1 7.6-5.5c1.95 0 3.73.72 5.12 1.88L13 16h9V7l-3.6 3.6z"/></svg>
-            <span>Redo</span>
           </button>
           <button class="tool-btn" id="btn-erase" title="Erase Cell (Backspace)">
             <svg aria-hidden="true" focusable="false" viewBox="0 0 24 24"><path d="M16.24 3.56l4.95 4.94c.78.79.78 2.05 0 2.84L12 20.53a4.008 4.008 0 0 1-5.66 0L2.81 17c-.78-.79-.78-2.05 0-2.84l10.6-10.6c.79-.78 2.05-.78 2.83 0zM4.22 15.58l3.54 3.53c.78.79 2.04.79 2.83 0l3.53-3.53-4.95-4.95-4.95 4.95z"/></svg>
@@ -140,21 +131,16 @@
             <svg aria-hidden="true" focusable="false" viewBox="0 0 24 24"><path d="M3 17.25V21h3.75L17.81 9.94l-3.75-3.75L3 17.25zM20.71 7.04a.996.996 0 0 0 0-1.41l-2.34-2.34a.996.996 0 0 0-1.41 0l-1.83 1.83 3.75 3.75 1.83-1.83z"/></svg>
             <span>Notes</span>
           </button>
+          <button class="tool-btn" id="btn-auto-notes" title="Compute valid pencil candidates for empty cells" aria-label="Auto-Notes">
+            <svg aria-hidden="true" focusable="false" viewBox="0 0 24 24"><path d="M19 9l1.25-2.75L23 5l-2.75-1.25L19 1l-1.25 2.75L15 5l2.75 1.25L19 9zm-7.5.5L9 4 6.5 9.5 1 12l5.5 2.5L9 20l2.5-5.5L17 12l-5.5-2.5zM19 15l-1.25 2.75L15 19l2.75 1.25L19 23l1.25-2.75L23 19l-2.75-1.25L19 15z"/></svg>
+            <span>Auto</span>
+          </button>
           <button class="tool-btn" id="btn-hint" title="Smart Hint (H): tap once for a clue, tap again to place">
             <span class="tool-badge" id="hint-badge">3</span>
             <svg aria-hidden="true" focusable="false" viewBox="0 0 24 24"><path d="M9 21c0 .55.45 1 1 1h4c.55 0 1-.45 1-1v-1H9v1zm3-19C8.14 2 5 5.14 5 9c0 2.38 1.19 4.47 3 5.74V17c0 .55.45 1 1 1h6c.55 0 1-.45 1-1v-2.26c1.81-1.27 3-3.36 3-5.74 0-3.86-3.14-7-7-7z"/></svg>
             <span id="hint-label">Hint</span>
           </button>
         </section>
-
-        <div class="bottom-bar">
-          <button class="md-btn md-btn-tonal" id="btn-fast-mode" title="Choose a number, then tap cells to fill it (F)" aria-pressed="false">
-            <span>Choose Cell First</span>
-          </button>
-          <button class="md-btn md-btn-tonal" id="btn-auto-notes" title="Compute valid pencil candidates for empty cells">
-            <span>Auto-Notes</span>
-          </button>
-        </div>
 
         <section class="numpad" id="numpad" aria-label="Number Pad"></section>
       </div>
@@ -275,6 +261,14 @@
             <span class="setting-desc">Remove placed digits from peer pencil marks automatically</span>
           </div>
           <button class="switch on" id="toggle-auto-prune" role="switch" aria-checked="true" aria-label="Toggle Auto Remove Notes"></button>
+        </div>
+
+        <div class="setting-row">
+          <div class="setting-info">
+            <span class="setting-title">Number-First Input</span>
+            <span class="setting-desc">Pick a digit first, then tap cells to fill (off = Choose Cell First)</span>
+          </div>
+          <button class="switch" id="toggle-fast-mode" role="switch" aria-checked="false" aria-label="Toggle Number-First Input"></button>
         </div>
 
         <div class="setting-row">

@@ -44,6 +44,7 @@ export function createDefaultSettings(prefersDark = false) {
     highlightPeers: true,
     autoPruneNotes: true,
     showTimer: true,
+    fastMode: false,
     sound: true,
     haptics: true
   };
@@ -116,6 +117,7 @@ export function normalizeSettings(raw, prefersDark = false) {
     highlightPeers: typeof raw.highlightPeers === 'boolean' ? raw.highlightPeers : defaults.highlightPeers,
     autoPruneNotes: typeof raw.autoPruneNotes === 'boolean' ? raw.autoPruneNotes : defaults.autoPruneNotes,
     showTimer: typeof raw.showTimer === 'boolean' ? raw.showTimer : defaults.showTimer,
+    fastMode: typeof raw.fastMode === 'boolean' ? raw.fastMode : defaults.fastMode,
     sound: typeof raw.sound === 'boolean' ? raw.sound : defaults.sound,
     haptics: typeof raw.haptics === 'boolean' ? raw.haptics : defaults.haptics
   };
