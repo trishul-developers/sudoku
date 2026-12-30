@@ -4,6 +4,8 @@
 
 let audioCtx = null;
 let resumePending = false;
+let audioEpoch = 0;
+const pendingTones = [];
 const scheduledTimers = new Set();
 
 function ensureAudioContext() {
@@ -12,18 +14,21 @@ function ensureAudioContext() {
   if (!audioCtx || audioCtx.state === 'closed') {
     audioCtx = new AudioCtor();
     resumePending = false;
+    pendingTones.length = 0;
   }
   return audioCtx;
 }
 
 function scheduleTone(ctx, freq, duration, type, vol, delaySec = 0) {
   const startAt = ctx.currentTime + Math.max(0, delaySec);
+  const attackAt = startAt + Math.min(0.003, duration * 0.25);
   const stopAt = startAt + duration;
   const osc = ctx.createOscillator();
   const gain = ctx.createGain();
   osc.type = type;
   osc.frequency.setValueAtTime(freq, startAt);
-  gain.gain.setValueAtTime(vol, startAt);
+  gain.gain.setValueAtTime(0.0001, startAt);
+  gain.gain.linearRampToValueAtTime(vol, attackAt);
   gain.gain.exponentialRampToValueAtTime(0.0008, stopAt);
   osc.connect(gain);
   gain.connect(ctx.destination);
@@ -45,18 +50,31 @@ export function playTone(freq, duration = 0.06, type = 'sine', vol = 0.08, enabl
 
     if (ctx.state === 'running') {
       scheduleTone(ctx, freq, duration, type, vol, delaySec);
-    } else if (ctx.state === 'suspended' && !resumePending) {
-      resumePending = true;
-      ctx.resume()
-        .then(() => {
-          resumePending = false;
-          if (ctx.state === 'running') {
-            scheduleTone(ctx, freq, duration, type, vol, delaySec);
-          }
-        })
-        .catch(() => {
-          resumePending = false;
-        });
+    } else if (ctx.state === 'suspended') {
+      pendingTones.push({ freq, duration, type, vol, delaySec });
+      if (pendingTones.length > 8) pendingTones.shift();
+      if (!resumePending) {
+        resumePending = true;
+        const epochAtStart = audioEpoch;
+        ctx.resume()
+          .then(() => {
+            resumePending = false;
+            const queued = pendingTones.splice(0, pendingTones.length);
+            if (epochAtStart !== audioEpoch) {
+              ctx.suspend().catch(() => {});
+              return;
+            }
+            if (ctx.state === 'running') {
+              for (const t of queued) {
+                scheduleTone(ctx, t.freq, t.duration, t.type, t.vol, t.delaySec);
+              }
+            }
+          })
+          .catch(() => {
+            resumePending = false;
+            pendingTones.length = 0;
+          });
+      }
     }
   } catch (_) {
     // Audio unavailable in restricted environments
@@ -71,6 +89,8 @@ export function cancelScheduledAudio() {
 }
 
 export function suspendAudio() {
+  audioEpoch++;
+  pendingTones.length = 0;
   cancelScheduledAudio();
   try {
     if (audioCtx && audioCtx.state === 'running') {

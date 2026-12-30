@@ -7,10 +7,10 @@ export const DIFF_KEYS = ['easy', 'medium', 'hard', 'expert', 'daily'];
 
 export const TARGET_GIVENS = {
   easy: 43,
-  medium: 35,
-  hard: 29,
+  medium: 34,
+  hard: 27,
   expert: 24,
-  daily: 33
+  daily: 32
 };
 
 // Precomputed 20 unique peer indices for every cell (0..80)
@@ -569,6 +569,186 @@ function applyXWing(work, cands) {
   return false;
 }
 
+function arePeers(a, b) {
+  return a !== b && (
+    CELL_ROW[a] === CELL_ROW[b] ||
+    CELL_COL[a] === CELL_COL[b] ||
+    CELL_BOX[a] === CELL_BOX[b]
+  );
+}
+
+function applyHiddenTriples(work, cands) {
+  let eliminated = false;
+  for (let u = 0; u < 27; u++) {
+    const cells = UNITS[u].cells;
+    const digitPos = new Int32Array(9);
+    const eligible = [];
+    for (let d = 0; d < 9; d++) {
+      const bit = 1 << d;
+      let posMask = 0;
+      for (let k = 0; k < 9; k++) {
+        const idx = cells[k];
+        if (work[idx] === 0 && (cands[idx] & bit)) {
+          posMask |= 1 << k;
+        }
+      }
+      digitPos[d] = posMask;
+      const cnt = POPCOUNT[posMask];
+      if (cnt >= 2 && cnt <= 3) eligible.push(d);
+    }
+    if (eligible.length < 3) continue;
+    for (let i = 0; i < eligible.length; i++) {
+      for (let j = i + 1; j < eligible.length; j++) {
+        for (let k = j + 1; k < eligible.length; k++) {
+          const d1 = eligible[i];
+          const d2 = eligible[j];
+          const d3 = eligible[k];
+          const unionPos = digitPos[d1] | digitPos[d2] | digitPos[d3];
+          if (POPCOUNT[unionPos] !== 3) continue;
+          const keepMask = (1 << d1) | (1 << d2) | (1 << d3);
+          for (let pos = 0; pos < 9; pos++) {
+            if (!(unionPos & (1 << pos))) continue;
+            const idx = cells[pos];
+            if (cands[idx] & ~keepMask) {
+              cands[idx] &= keepMask;
+              eliminated = true;
+            }
+          }
+          if (eliminated) return true;
+        }
+      }
+    }
+  }
+  return false;
+}
+
+function applyXYWing(work, cands) {
+  const biCells = [];
+  for (let i = 0; i < 81; i++) {
+    if (work[i] === 0 && POPCOUNT[cands[i]] === 2) {
+      biCells.push(i);
+    }
+  }
+  if (biCells.length < 3) return false;
+
+  let eliminated = false;
+  for (let pIdx = 0; pIdx < biCells.length; pIdx++) {
+    const pivot = biCells[pIdx];
+    const pMask = cands[pivot];
+    const bitX = pMask & -pMask;
+    const bitY = pMask ^ bitX;
+
+    const xPincers = [];
+    const yPincers = [];
+    for (let wIdx = 0; wIdx < biCells.length; wIdx++) {
+      const w = biCells[wIdx];
+      if (!arePeers(pivot, w)) continue;
+      const wMask = cands[w];
+      if (wMask === pMask) continue;
+      const shared = wMask & pMask;
+      if (shared === bitX) xPincers.push(w);
+      else if (shared === bitY) yPincers.push(w);
+    }
+
+    for (let i = 0; i < xPincers.length; i++) {
+      const w1 = xPincers[i];
+      const bitZ = cands[w1] ^ bitX;
+      for (let j = 0; j < yPincers.length; j++) {
+        const w2 = yPincers[j];
+        if ((cands[w2] ^ bitY) !== bitZ) continue;
+        const peers = PEERS[w1];
+        for (let k = 0; k < peers.length; k++) {
+          const t = peers[k];
+          if (t !== pivot && t !== w2 && work[t] === 0 && (cands[t] & bitZ) && arePeers(t, w2)) {
+            cands[t] &= ~bitZ;
+            eliminated = true;
+          }
+        }
+        if (eliminated) return true;
+      }
+    }
+  }
+  return false;
+}
+
+function applySwordfish(work, cands) {
+  let eliminated = false;
+  for (let d = 0; d < 9; d++) {
+    const bit = 1 << d;
+
+    // Row-based Swordfish
+    const rows = [];
+    for (let r = 0; r < 9; r++) {
+      let colsMask = 0;
+      for (let c = 0; c < 9; c++) {
+        const idx = r * 9 + c;
+        if (work[idx] === 0 && (cands[idx] & bit)) colsMask |= 1 << c;
+      }
+      const cnt = POPCOUNT[colsMask];
+      if (cnt >= 2 && cnt <= 3) rows.push([r, colsMask]);
+    }
+    for (let i = 0; i < rows.length; i++) {
+      for (let j = i + 1; j < rows.length; j++) {
+        for (let k = j + 1; k < rows.length; k++) {
+          const unionCols = rows[i][1] | rows[j][1] | rows[k][1];
+          if (POPCOUNT[unionCols] !== 3) continue;
+          const r1 = rows[i][0];
+          const r2 = rows[j][0];
+          const r3 = rows[k][0];
+          for (let c = 0; c < 9; c++) {
+            if (!(unionCols & (1 << c))) continue;
+            for (let r = 0; r < 9; r++) {
+              if (r === r1 || r === r2 || r === r3) continue;
+              const idx = r * 9 + c;
+              if (work[idx] === 0 && (cands[idx] & bit)) {
+                cands[idx] &= ~bit;
+                eliminated = true;
+              }
+            }
+          }
+          if (eliminated) return true;
+        }
+      }
+    }
+
+    // Column-based Swordfish
+    const cols = [];
+    for (let c = 0; c < 9; c++) {
+      let rowsMask = 0;
+      for (let r = 0; r < 9; r++) {
+        const idx = r * 9 + c;
+        if (work[idx] === 0 && (cands[idx] & bit)) rowsMask |= 1 << r;
+      }
+      const cnt = POPCOUNT[rowsMask];
+      if (cnt >= 2 && cnt <= 3) cols.push([c, rowsMask]);
+    }
+    for (let i = 0; i < cols.length; i++) {
+      for (let j = i + 1; j < cols.length; j++) {
+        for (let k = j + 1; k < cols.length; k++) {
+          const unionRows = cols[i][1] | cols[j][1] | cols[k][1];
+          if (POPCOUNT[unionRows] !== 3) continue;
+          const c1 = cols[i][0];
+          const c2 = cols[j][0];
+          const c3 = cols[k][0];
+          for (let r = 0; r < 9; r++) {
+            if (!(unionRows & (1 << r))) continue;
+            for (let c = 0; c < 9; c++) {
+              if (c === c1 || c === c2 || c === c3) continue;
+              const idx = r * 9 + c;
+              if (work[idx] === 0 && (cands[idx] & bit)) {
+                cands[idx] &= ~bit;
+                eliminated = true;
+              }
+            }
+          }
+          if (eliminated) return true;
+        }
+      }
+    }
+  }
+  return false;
+}
+
 export function ratePuzzle(puzzle) {
   if (!isValidBoardLike(puzzle)) {
     return {
@@ -613,6 +793,26 @@ export function ratePuzzle(puzzle) {
     else givens++;
   }
 
+  const conflicts = computeConflictMask(work);
+  for (let i = 0; i < 81; i++) {
+    if (conflicts[i]) {
+      return {
+        givens,
+        tier: 0,
+        maxTechnique: 'invalid',
+        nakedCount: 0,
+        hiddenCount: 0,
+        lockedCount: 0,
+        pairCount: 0,
+        tripleCount: 0,
+        xWingCount: 0,
+        unsolvedBySingles: empty,
+        unsolvedByLogic: empty,
+        solvedLogically: false
+      };
+    }
+  }
+
   const cands = buildCandidateMasks(work);
   let nakedCount = 0;
   let hiddenCount = 0;
@@ -620,6 +820,8 @@ export function ratePuzzle(puzzle) {
   let pairCount = 0;
   let tripleCount = 0;
   let xWingCount = 0;
+  let xyWingCount = 0;
+  let swordfishCount = 0;
   let unsolvedBySingles = -1;
 
   while (empty > 0) {
@@ -692,9 +894,27 @@ export function ratePuzzle(puzzle) {
       continue;
     }
 
-    // 7. X-Wing
+    // 7. Hidden Triples
+    if (applyHiddenTriples(work, cands)) {
+      tripleCount++;
+      continue;
+    }
+
+    // 8. X-Wing
     if (applyXWing(work, cands)) {
       xWingCount++;
+      continue;
+    }
+
+    // 9. XY-Wing
+    if (applyXYWing(work, cands)) {
+      xyWingCount++;
+      continue;
+    }
+
+    // 10. Swordfish
+    if (applySwordfish(work, cands)) {
+      swordfishCount++;
       continue;
     }
 
@@ -708,12 +928,18 @@ export function ratePuzzle(puzzle) {
   if (empty > 0) {
     tier = 4;
     maxTechnique = 'advanced';
+  } else if (swordfishCount > 0) {
+    tier = 4;
+    maxTechnique = 'swordfish';
+  } else if (xyWingCount > 0) {
+    tier = 4;
+    maxTechnique = 'xy-wing';
   } else if (xWingCount > 0) {
     tier = 4;
     maxTechnique = 'x-wing';
   } else if (tripleCount > 0) {
     tier = 4;
-    maxTechnique = 'naked-triple';
+    maxTechnique = 'triple';
   } else if (pairCount > 0) {
     tier = 3;
     maxTechnique = 'pairs';
@@ -735,6 +961,8 @@ export function ratePuzzle(puzzle) {
     pairCount,
     tripleCount,
     xWingCount,
+    xyWingCount,
+    swordfishCount,
     unsolvedBySingles,
     unsolvedByLogic: empty,
     solvedLogically: empty === 0
@@ -774,8 +1002,9 @@ function digOnce(solution, targetGivens, rng) {
     }
   }
 
-  // Only break 180-degree symmetry if still more than 2 clues above target
-  if (givens > targetGivens + 2) {
+  // Preserve 180-degree symmetry on Easy/Medium/Daily; allow final asymmetric digs on Hard/Expert
+  const symSlack = targetGivens <= 27 ? 0 : 2;
+  if (givens > targetGivens + symSlack) {
     const singles = Array.from({ length: 81 }, (_, i) => i);
     shuffleInPlace(singles, rng);
     for (let s = 0; s < singles.length && givens > targetGivens; s++) {
@@ -796,7 +1025,8 @@ function digOnce(solution, targetGivens, rng) {
 
 function scoreCandidateForMode(mode, rating, targetGivens) {
   const cluePenalty = Math.abs(rating.givens - targetGivens) * 8;
-  const advancedCount = rating.lockedCount + rating.pairCount + rating.tripleCount + rating.xWingCount;
+  const tier4Count = rating.tripleCount + rating.xWingCount + (rating.xyWingCount || 0) + (rating.swordfishCount || 0);
+  const advancedCount = rating.lockedCount + rating.pairCount + tier4Count;
 
   if (mode === 'easy') {
     if (rating.tier === 1) return 300 - cluePenalty;
@@ -805,42 +1035,49 @@ function scoreCandidateForMode(mode, rating, targetGivens) {
   }
 
   if (mode === 'medium') {
-    if (rating.tier === 2 && rating.hiddenCount >= 2) return 300 + Math.min(rating.hiddenCount, 12) * 4 - cluePenalty;
-    if (rating.tier === 3 && rating.solvedLogically && advancedCount <= 2) return 240 - cluePenalty;
+    if (rating.tier === 2 && rating.hiddenCount >= 4) return 340 + Math.min(rating.hiddenCount, 14) * 4 - cluePenalty;
+    if (rating.tier === 2 && rating.hiddenCount >= 1) return 280 + rating.hiddenCount * 6 - cluePenalty;
+    if (rating.tier === 3 && rating.solvedLogically && advancedCount <= 1) return 210 - cluePenalty;
     return 120 - Math.abs(rating.tier - 2) * 50 - cluePenalty;
   }
 
   if (mode === 'daily') {
+    if ((rating.tier === 2 || rating.tier === 3) && rating.solvedLogically && rating.hiddenCount >= 4) {
+      return 340 + Math.min(rating.hiddenCount, 10) * 3 + advancedCount * 12 - cluePenalty;
+    }
     if ((rating.tier === 2 || rating.tier === 3) && rating.solvedLogically) {
-      return 320 + Math.min(rating.hiddenCount, 10) * 3 + advancedCount * 12 - cluePenalty;
+      return 290 + rating.hiddenCount * 4 - cluePenalty;
     }
     return 140 - cluePenalty;
   }
 
   if (mode === 'hard') {
     if (rating.tier === 3 && rating.solvedLogically) {
-      return 380 + advancedCount * 15 + Math.min(rating.hiddenCount, 10) * 2 - cluePenalty;
-    }
-    if (rating.tier === 2 && rating.hiddenCount >= 5) {
-      return 260 + Math.min(rating.hiddenCount, 15) * 3 - cluePenalty;
+      return 420 + advancedCount * 15 + Math.min(rating.hiddenCount, 10) * 2 - cluePenalty;
     }
     if (rating.tier === 4 && rating.solvedLogically) {
       return 310 - cluePenalty;
     }
+    if (rating.tier === 2 && rating.hiddenCount >= 6) {
+      return 240 + Math.min(rating.hiddenCount, 15) * 2 - cluePenalty;
+    }
     return 120 - cluePenalty;
   }
 
-  // expert: strongly prefer logically solvable tier 4 or rich tier 3 over opaque guesswork
+  // expert: strictly prefer logically solvable Tier 4 (Triples, X-Wing, XY-Wing, Swordfish)
   if (rating.tier === 4 && rating.solvedLogically) {
-    return 460 + (rating.tripleCount + rating.xWingCount) * 25 + advancedCount * 10 - cluePenalty;
+    return 520 + tier4Count * 30 + advancedCount * 10 - cluePenalty;
+  }
+  if (rating.tier === 3 && rating.solvedLogically && rating.pairCount >= 2) {
+    return 410 + rating.pairCount * 22 + advancedCount * 10 - cluePenalty;
   }
   if (rating.tier === 3 && rating.solvedLogically) {
-    return 390 + advancedCount * 18 - cluePenalty;
+    return 350 + rating.pairCount * 20 + advancedCount * 12 - cluePenalty;
   }
   if (rating.tier === 4) {
-    return 320 - Math.min(rating.unsolvedByLogic, 20) * 4 - cluePenalty;
+    return 300 - Math.min(rating.unsolvedByLogic, 20) * 4 - cluePenalty;
   }
-  return 180 + rating.tier * 40 - cluePenalty;
+  return 160 + rating.tier * 40 - cluePenalty;
 }
 
 export function generatePuzzle(difficulty = 'easy', options = {}) {
@@ -848,23 +1085,27 @@ export function generatePuzzle(difficulty = 'easy', options = {}) {
   const opts = options && typeof options === 'object' ? options : {};
   const targetGivens = TARGET_GIVENS[mode];
 
+  const isDeterministic = (typeof opts.seed === 'number' && Number.isFinite(opts.seed)) || mode === 'daily';
   let seed;
   if (typeof opts.seed === 'number' && Number.isFinite(opts.seed)) {
     seed = opts.seed >>> 0;
   } else if (mode === 'daily') {
-    const dateKey = typeof opts.dateKey === 'string' && opts.dateKey ? opts.dateKey : getDailyDateKey();
+    const rawKey = typeof opts.dateKey === 'string' ? opts.dateKey.trim() : '';
+    const dateKey = /^\d{4}-\d{2}-\d{2}$/.test(rawKey) ? rawKey : getDailyDateKey();
     seed = hashDateKey(dateKey);
   } else {
     seed = (Date.now() ^ Math.floor(Math.random() * 0x100000000)) >>> 0;
   }
 
   const rng = createRNG(seed);
-  const maxAttemptsMap = { easy: 4, medium: 6, daily: 8, hard: 12, expert: 16 };
+  const maxAttemptsMap = { easy: 6, medium: 24, daily: 20, hard: 48, expert: 80 };
   const maxAttempts = maxAttemptsMap[mode];
+  const deadline = isDeterministic ? Infinity : Date.now() + 120;
   let best = null;
   let bestScore = -Infinity;
 
   for (let attempt = 0; attempt < maxAttempts; attempt++) {
+    if (attempt >= 4 && Date.now() >= deadline) break;
     const solution = generateFullSolution(rng);
     const puzzle = digOnce(solution, targetGivens, rng);
     const rating = ratePuzzle(puzzle);
@@ -876,10 +1117,10 @@ export function generatePuzzle(difficulty = 'easy', options = {}) {
     }
 
     if (mode === 'easy' && rating.tier === 1) break;
-    if (mode === 'medium' && rating.tier === 2 && rating.hiddenCount >= 3) break;
-    if (mode === 'daily' && rating.tier >= 2 && rating.tier <= 3 && rating.solvedLogically && rating.hiddenCount >= 3) break;
+    if (mode === 'medium' && rating.tier === 2 && rating.hiddenCount >= 4) break;
+    if (mode === 'daily' && rating.tier >= 2 && rating.tier <= 3 && rating.solvedLogically && rating.hiddenCount >= 4) break;
     if (mode === 'hard' && rating.tier === 3 && rating.solvedLogically) break;
-    if (mode === 'expert' && rating.tier === 4 && rating.solvedLogically && rating.givens <= targetGivens + 2) break;
+    if (mode === 'expert' && rating.tier === 4 && rating.solvedLogically) break;
   }
 
   return best;
@@ -1033,35 +1274,98 @@ export function findSmartHint(board, solution, selectedIdx = -1) {
     }
   }
 
-  // 3. Locked Candidates / Pairs leading to a single
-  const work = Int32Array.from(board);
+  // 3. Iterative logical eliminations (Locked Candidates, Pairs, Triples, X-Wing) -> Naked/Hidden Single
+  const work = new Int32Array(81);
+  for (let i = 0; i < 81; i++) work[i] = board[i];
   const cands = buildCandidateMasks(work);
-  const lockedApplied = applyLockedCandidates(work, cands);
-  const pairApplied = !lockedApplied && applyNakedPairs(work, cands);
-  if (lockedApplied || pairApplied) {
-    const techName = lockedApplied ? 'Locked Candidates' : 'Naked Pair';
+  const techniques = [
+    { kind: 'locked-candidates', name: 'Locked Candidates', fn: applyLockedCandidates },
+    { kind: 'naked-pair', name: 'Naked Pair', fn: applyNakedPairs },
+    { kind: 'hidden-pair', name: 'Hidden Pair', fn: applyHiddenPairs },
+    { kind: 'naked-triple', name: 'Naked Triple', fn: applyNakedTriples },
+    { kind: 'hidden-triple', name: 'Hidden Triple', fn: applyHiddenTriples },
+    { kind: 'x-wing', name: 'X-Wing', fn: applyXWing },
+    { kind: 'xy-wing', name: 'XY-Wing', fn: applyXYWing },
+    { kind: 'swordfish', name: 'Swordfish', fn: applySwordfish }
+  ];
+
+  let firstTech = null;
+  for (let pass = 0; pass < 12; pass++) {
+    let eliminated = false;
+    for (let t = 0; t < techniques.length; t++) {
+      if (techniques[t].fn(work, cands)) {
+        if (!firstTech) firstTech = techniques[t];
+        eliminated = true;
+        break;
+      }
+    }
+    if (!eliminated) break;
+
+    // Check for a newly forced Naked Single
     for (let i = 0; i < 81; i++) {
       if (work[i] === 0 && POPCOUNT[cands[i]] === 1) {
         const digit = bitToDigit(cands[i]);
         const r = CELL_ROW[i] + 1;
         const c = CELL_COL[i] + 1;
         return {
-          kind: lockedApplied ? 'locked-candidates' : 'naked-pair',
-          technique: techName,
+          kind: firstTech.kind,
+          technique: firstTech.name,
           idx: i,
           digit,
-          unitCells: Array.from(UNITS[18 + CELL_BOX[i]].cells),
-          clueMessage: `${techName}: Eliminations in Box ${CELL_BOX[i] + 1} narrow Row ${r}, Col ${c} to one digit. Tap Hint again to place it.`,
-          message: `Smart Hint (${techName}): After candidate elimination, Row ${r}, Col ${c} must be ${digit}.`
+          unitCells: Array.from(PEERS[i]),
+          clueMessage: `${firstTech.name}: Candidate eliminations narrow Row ${r}, Col ${c} to one digit. Tap Hint again to place it.`,
+          message: `Smart Hint (${firstTech.name}): After candidate elimination, Row ${r}, Col ${c} must be ${digit}.`
         };
+      }
+    }
+
+    // Check for a newly forced Hidden Single across all 27 units
+    for (let u = 0; u < 27; u++) {
+      const unit = UNITS[u];
+      for (let d = 1; d <= 9; d++) {
+        const bit = 1 << (d - 1);
+        let placed = false;
+        let target = -1;
+        let count = 0;
+        for (let k = 0; k < 9; k++) {
+          const idx = unit.cells[k];
+          if (work[idx] === d) {
+            placed = true;
+            break;
+          }
+          if (work[idx] === 0 && (cands[idx] & bit)) {
+            target = idx;
+            count++;
+            if (count > 1) break;
+          }
+        }
+        if (!placed && count === 1 && target !== -1) {
+          const r = CELL_ROW[target] + 1;
+          const c = CELL_COL[target] + 1;
+          return {
+            kind: firstTech.kind,
+            technique: firstTech.name,
+            idx: target,
+            digit: d,
+            unitCells: Array.from(unit.cells),
+            clueMessage: `${firstTech.name}: Candidate eliminations leave only one spot in ${unit.type} ${unit.number} (Row ${r}, Col ${c}). Tap Hint again to place it.`,
+            message: `Smart Hint (${firstTech.name}): In ${unit.type} ${unit.number}, ${d} can only go in Row ${r}, Col ${c}.`
+          };
+        }
       }
     }
   }
 
-  // 4. Direct Reveal Fallback
-  const targetIdx = (safeSel >= 0 && board[safeSel] === 0)
-    ? safeSel
-    : board.findIndex((v) => v === 0);
+  // 4. Direct Reveal Fallback (plain loop supports non-Array array-likes)
+  let targetIdx = (safeSel >= 0 && board[safeSel] === 0) ? safeSel : -1;
+  if (targetIdx === -1) {
+    for (let i = 0; i < 81; i++) {
+      if (board[i] === 0) {
+        targetIdx = i;
+        break;
+      }
+    }
+  }
 
   if (targetIdx === -1) return null;
   const r = CELL_ROW[targetIdx] + 1;

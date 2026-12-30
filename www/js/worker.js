@@ -1,12 +1,13 @@
 import { DIFF_KEYS, generatePuzzle } from './engine.js';
 
-let latestRequestId = 0;
+let latestRequestId = -Infinity;
 
 self.addEventListener('message', (event) => {
   const { id, difficulty, dateKey, seed } = event.data || {};
   const mode = typeof difficulty === 'string' && DIFF_KEYS.includes(difficulty) ? difficulty : 'easy';
   const hasNumericId = typeof id === 'number' && Number.isFinite(id);
-  if (hasNumericId && id > latestRequestId) {
+  if (hasNumericId) {
+    if (id < latestRequestId) return;
     latestRequestId = id;
   }
 
@@ -16,6 +17,7 @@ self.addEventListener('message', (event) => {
     if (hasNumericId && id < latestRequestId) return;
     self.postMessage({ id, ok: true, result });
   } catch (err) {
+    if (hasNumericId && id < latestRequestId) return;
     self.postMessage({
       id,
       ok: false,

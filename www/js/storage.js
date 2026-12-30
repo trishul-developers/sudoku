@@ -259,32 +259,49 @@ export function loadSavedState(storage, prefersDark = false) {
 }
 
 export function persistState(storage, state) {
+  const activeSlotKey = state.difficulty === 'daily' ? 'daily' : 'standard';
+  const savedSlots = {
+    standard: activeSlotKey === 'standard' ? null : (state.savedSlots?.standard || null),
+    daily: activeSlotKey === 'daily' ? null : (state.savedSlots?.daily || null)
+  };
+
+  const buildPayload = (includeHistory) => ({
+    version: SCHEMA_VERSION,
+    difficulty: state.difficulty,
+    dateKey: state.dailyDateKey || null,
+    givens: state.givens,
+    board: state.board,
+    solution: state.solution,
+    notes: state.notes,
+    mistakes: state.mistakes,
+    hintsLeft: Math.min(MAX_HINTS, Math.max(0, state.hintsLeft || 0)),
+    seconds: state.seconds,
+    gameOver: state.gameOver,
+    hasMadeMove: state.hasMadeMove,
+    notesMode: state.notesMode,
+    unrankedContinue: Boolean(state.unrankedContinue),
+    selectedIdx: state.selectedIdx,
+    history: includeHistory ? (state.history || []).slice(-MAX_PERSISTED_HISTORY) : [],
+    redoStack: includeHistory ? (state.redoStack || []).slice(-MAX_PERSISTED_HISTORY) : [],
+    savedSlots: includeHistory
+      ? savedSlots
+      : {
+          standard: savedSlots.standard ? { ...savedSlots.standard, history: [], redoStack: [] } : null,
+          daily: savedSlots.daily ? { ...savedSlots.daily, history: [], redoStack: [] } : null
+        },
+    settings: state.settings,
+    stats: state.stats
+  });
+
   try {
-    const payload = {
-      version: SCHEMA_VERSION,
-      difficulty: state.difficulty,
-      dateKey: state.dailyDateKey || null,
-      givens: state.givens,
-      board: state.board,
-      solution: state.solution,
-      notes: state.notes,
-      mistakes: state.mistakes,
-      hintsLeft: Math.min(MAX_HINTS, Math.max(0, state.hintsLeft || 0)),
-      seconds: state.seconds,
-      gameOver: state.gameOver,
-      hasMadeMove: state.hasMadeMove,
-      notesMode: state.notesMode,
-      unrankedContinue: Boolean(state.unrankedContinue),
-      selectedIdx: state.selectedIdx,
-      history: (state.history || []).slice(-MAX_PERSISTED_HISTORY),
-      redoStack: (state.redoStack || []).slice(-MAX_PERSISTED_HISTORY),
-      savedSlots: state.savedSlots || { standard: null, daily: null },
-      settings: state.settings,
-      stats: state.stats
-    };
-    storage.setItem(STORAGE_KEY, JSON.stringify(payload));
+    storage.setItem(STORAGE_KEY, JSON.stringify(buildPayload(true)));
     return true;
   } catch (_) {
-    return false;
+    try {
+      storage.setItem(STORAGE_KEY, JSON.stringify(buildPayload(false)));
+      return true;
+    } catch (_) {
+      return false;
+    }
   }
 }
