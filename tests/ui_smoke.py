@@ -92,17 +92,17 @@ class PureSudokuUiSmokeTest(unittest.TestCase):
 
         page.locator('#btn-undo').click()
         self.assertEqual(page.locator(f'.cell[data-idx="{idx}"] .cell-val').text_content(), '')
-        page.locator('#btn-redo').click()
+        page.keyboard.press('Control+y')
         self.assertEqual(page.locator(f'.cell[data-idx="{idx}"] .cell-val').text_content(), '1')
 
         page.locator('#btn-auto-notes').click()
 
         # 2-step coaching hint: 1st click previews without deducting, 2nd click applies
         page.locator('#btn-hint').click()
-        self.assertEqual(page.locator('#hints-display').inner_text(), '3')
+        self.assertEqual(page.locator('#hint-badge').inner_text(), '3')
         self.assertEqual(page.locator('#hint-label').inner_text(), 'Apply')
         page.locator('#btn-hint').click()
-        self.assertEqual(page.locator('#hints-display').inner_text(), '2')
+        self.assertEqual(page.locator('#hint-badge').inner_text(), '2')
 
         page.locator('[data-diff="medium"]').click()
         self.assertEqual(page.locator('#modal-confirm.open').count(), 1)
@@ -117,7 +117,10 @@ class PureSudokuUiSmokeTest(unittest.TestCase):
         page.wait_for_selector('#sudoku-grid[data-ready="true"]')
         self.assertEqual(page.locator('.diff-chip.active').get_attribute('data-diff'), 'medium')
 
-        page.locator('#btn-fast-mode').click()
+        page.locator('#btn-settings').click()
+        page.locator('#toggle-fast-mode').click()
+        self.assertEqual(page.locator('#toggle-fast-mode').get_attribute('aria-checked'), 'true')
+        page.locator('[data-close="modal-settings"]').first.click()
         self.assertEqual(page.locator('.num-btn[aria-pressed="true"]').count(), 0)
         page.locator('#btn-notes').click()
         self.assertEqual(page.locator('#btn-notes').get_attribute('aria-pressed'), 'true')

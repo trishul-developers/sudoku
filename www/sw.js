@@ -1,5 +1,5 @@
 // Versioned same-origin cache; Android WebView serves bundled assets natively.
-const CACHE_NAME = 'pure-sudoku-v0.2.6';
+const CACHE_NAME = 'pure-sudoku-v0.2.7';
 
 const CORE_ASSETS = [
   './',
