@@ -103,6 +103,9 @@ let lastSavedSecond = 0;
 
 let fitScheduled = false;
 let lastBoardSquare = 0;
+let swUpdatePending = false;
+let pauseOpener = null;
+const winWaveTimers = [];
 
 let puzzleWorker = null;
 let workerReqId = 0;
@@ -135,6 +138,15 @@ function initWorker() {
   } catch (_) {
     puzzleWorker = null;
   }
+}
+
+function resetWorker() {
+  if (puzzleWorker) {
+    try { puzzleWorker.terminate(); } catch (_) {}
+    puzzleWorker = null;
+  }
+  pendingWorkerJobs.clear();
+  initWorker();
 }
 
 function generatePuzzleAsync(difficulty, dateKey) {
@@ -189,11 +201,12 @@ function formatTime(sec) {
 function setBanner(msg, type = '', durationMs = 0, { keepUpdateBtn = false } = {}) {
   if (!dom.infoBanner || !dom.infoBannerText) return;
   clearTimeout(bannerTimeout);
-  if (!keepUpdateBtn && dom.btnSwUpdate) {
-    dom.btnSwUpdate.hidden = true;
+  if (dom.btnSwUpdate) {
+    dom.btnSwUpdate.hidden = !(keepUpdateBtn || swUpdatePending);
   }
   dom.infoBannerText.textContent = msg;
   dom.infoBanner.className = 'info-banner' + (type ? ` ${type}` : '');
+  scheduleFitBoard();
   if (durationMs > 0) {
     bannerTimeout = setTimeout(() => {
       dom.infoBanner.className = 'info-banner';
@@ -251,7 +264,7 @@ function notifySettingsSaved(saved) {
   }, 1800);
 }
 
-function applyThemeAndAccent() {
+function applyThemeAndAccent(persist = false) {
   const html = document.documentElement;
   const theme = state.settings.theme;
   const accent = state.settings.accent;
@@ -266,12 +279,14 @@ function applyThemeAndAccent() {
   setSvgIcon(dom.iconTheme, isDark ? ICON_PATHS.sun : ICON_PATHS.moon);
 
   for (const btn of dom.accentSwatches) {
-    btn.classList.toggle('active', btn.dataset.accentPick === accent);
+    const isActive = btn.dataset.accentPick === accent;
+    btn.classList.toggle('active', isActive);
+    btn.setAttribute('aria-pressed', String(isActive));
   }
 
   try {
     if (window.AndroidBridge && typeof window.AndroidBridge.setSystemBarTheme === 'function') {
-      window.AndroidBridge.setSystemBarTheme(theme);
+      window.AndroidBridge.setSystemBarTheme(theme, Boolean(persist));
     }
   } catch (_) {}
 }
@@ -363,6 +378,7 @@ function initDOMGrid() {
       cell.setAttribute('role', 'gridcell');
       cell.setAttribute('aria-colindex', String(c + 1));
       cell.setAttribute('tabindex', idx === 0 ? '0' : '-1');
+      cell.setAttribute('aria-selected', idx === 0 ? 'true' : 'false');
 
       const valEl = document.createElement('span');
       valEl.className = 'cell-val';
@@ -488,6 +504,7 @@ function pulseCellClass(indices, className, durationMs = 460) {
 }
 
 function triggerCompletionCelebration(idx, digit) {
+  const conflicts = computeConflictMask(state.board);
   const r = Math.floor(idx / 9);
   const c = idx % 9;
   const b = Math.floor(r / 3) * 3 + Math.floor(c / 3);
@@ -498,7 +515,7 @@ function triggerCompletionCelebration(idx, digit) {
     let fullValid = true;
     for (let k = 0; k < 9; k++) {
       const ci = cells[k];
-      if (state.board[ci] === 0 || (state.settings.checkMistakes && state.board[ci] !== state.solution[ci])) {
+      if (state.board[ci] === 0 || conflicts[ci] === 1 || (state.settings.checkMistakes && state.board[ci] !== state.solution[ci])) {
         fullValid = false;
         break;
       }
@@ -510,7 +527,7 @@ function triggerCompletionCelebration(idx, digit) {
 
   let digitMatches = [];
   for (let i = 0; i < 81; i++) {
-    if (state.board[i] === digit && (!state.settings.checkMistakes || state.board[i] === state.solution[i])) {
+    if (state.board[i] === digit && conflicts[i] === 0 && (!state.settings.checkMistakes || state.board[i] === state.solution[i])) {
       digitMatches.push(i);
     }
   }
@@ -530,17 +547,29 @@ function triggerCompletionCelebration(idx, digit) {
   }
 }
 
+function clearWinWaveTimers() {
+  while (winWaveTimers.length > 0) {
+    clearTimeout(winWaveTimers.pop());
+  }
+  for (let i = 0; i < cellNodes.length; i++) {
+    cellNodes[i]?.el.classList.remove('win-wave');
+  }
+}
+
 function triggerWinWave() {
+  clearWinWaveTimers();
   for (let i = 0; i < 81; i++) {
     const r = Math.floor(i / 9);
     const c = i % 9;
     const delay = (r + c) * 24;
-    setTimeout(() => {
+    const t1 = setTimeout(() => {
       const el = cellNodes[i]?.el;
       if (!el) return;
       el.classList.add('win-wave');
-      setTimeout(() => el.classList.remove('win-wave'), 500);
+      const t2 = setTimeout(() => el.classList.remove('win-wave'), 500);
+      winWaveTimers.push(t2);
     }, delay);
+    winWaveTimers.push(t1);
   }
 }
 
@@ -549,9 +578,11 @@ function updateTimerDisplay() {
   if (state.settings.showTimer) {
     dom.timerDisplay.textContent = formatTime(state.seconds);
     dom.timerPill.classList.remove('timer-hidden');
+    dom.timerPill.removeAttribute('aria-label');
   } else {
     dom.timerDisplay.textContent = 'Hidden';
     dom.timerPill.classList.add('timer-hidden');
+    dom.timerPill.setAttribute('aria-label', 'Timer hidden');
   }
 }
 
@@ -562,6 +593,24 @@ function renderBoard(animateIdx = -1) {
   const selCol = selIdx >= 0 ? selIdx % 9 : -1;
   const selBox = selIdx >= 0 ? Math.floor(selRow / 3) * 3 + Math.floor(selCol / 3) : -1;
 
+  const digitCounts = new Uint8Array(10);
+  let filledCorrect = 0;
+  for (let i = 0; i < 81; i++) {
+    const val = state.board[i];
+    if (val >= 1 && val <= 9) {
+      const isRight = val === state.solution[i];
+      if (!state.settings.checkMistakes || isRight) {
+        digitCounts[val]++;
+        filledCorrect++;
+      }
+    }
+  }
+
+  // Auto-clear fastDigit BEFORE computing activeDigit (skip in Notes or Manual mode)
+  if (state.fastMode && state.fastDigit && !state.notesMode && state.settings.checkMistakes && digitCounts[state.fastDigit] >= 9) {
+    state.fastDigit = null;
+  }
+
   const activeDigit = state.fastMode && state.fastDigit
     ? state.fastDigit
     : (selIdx >= 0 ? state.board[selIdx] : 0);
@@ -570,22 +619,11 @@ function renderBoard(animateIdx = -1) {
     ? new Set(pendingHint.unitCells)
     : null;
 
-  const digitCounts = new Uint8Array(10);
-  let filledCorrect = 0;
-
   for (let i = 0; i < 81; i++) {
     const node = cellNodes[i];
     const val = state.board[i];
     const isGiven = state.givens[i] !== 0;
     const mask = state.notes[i];
-
-    if (val >= 1 && val <= 9) {
-      const isRight = val === state.solution[i];
-      if (!state.settings.checkMistakes || isRight) {
-        digitCounts[val]++;
-      }
-      if (isRight) filledCorrect++;
-    }
 
     const r = Math.floor(i / 9);
     const c = i % 9;
@@ -618,6 +656,7 @@ function renderBoard(animateIdx = -1) {
     const nextTab = isSelected ? '0' : '-1';
     if (nextTab !== node.lastTabIndex) {
       node.el.setAttribute('tabindex', nextTab);
+      node.el.setAttribute('aria-selected', isSelected ? 'true' : 'false');
       node.lastTabIndex = nextTab;
     }
 
@@ -687,7 +726,7 @@ function renderBoard(animateIdx = -1) {
   updateTimerDisplay();
 
   if (!state.settings.checkMistakes) {
-    dom.mistakesDisplay.textContent = 'Manual';
+    dom.mistakesDisplay.textContent = state.unrankedContinue ? 'Manual (Unranked)' : 'Manual';
   } else if (state.unrankedContinue) {
     dom.mistakesDisplay.textContent = `${state.mistakes} (∞)`;
   } else {
@@ -704,34 +743,55 @@ function renderBoard(animateIdx = -1) {
     dom.progressFill.style.width = `${pct}%`;
   }
 
+  const canErase = !state.gameOver && selIdx >= 0 && state.givens[selIdx] === 0 &&
+    (state.board[selIdx] !== 0 || state.notes[selIdx] !== 0);
+  const autoNotesDisabled = state.difficulty === 'hard' || state.difficulty === 'expert';
+
   dom.btnUndo.disabled = state.history.length === 0 || state.gameOver;
   dom.btnRedo.disabled = state.redoStack.length === 0 || state.gameOver;
-  dom.btnErase.disabled = state.gameOver;
+  dom.btnErase.disabled = !canErase;
   dom.btnHint.disabled = state.hintsLeft <= 0 || state.gameOver;
   dom.btnHint.classList.toggle('active', Boolean(pendingHint));
   if (dom.hintLabel) dom.hintLabel.textContent = pendingHint ? 'Apply' : 'Hint';
 
+  dom.btnNotes.disabled = state.gameOver;
   dom.btnNotes.classList.toggle('active', state.notesMode);
   dom.btnNotes.setAttribute('aria-pressed', String(state.notesMode));
   dom.notesBadge.textContent = state.notesMode ? 'ON' : 'OFF';
 
+  dom.btnFastMode.disabled = state.gameOver;
   dom.btnFastMode.classList.toggle('md-btn-primary', state.fastMode);
   dom.btnFastMode.classList.toggle('md-btn-tonal', !state.fastMode);
+  dom.btnFastMode.setAttribute('aria-pressed', String(state.fastMode));
   dom.btnFastMode.firstElementChild.textContent = state.fastMode ? 'Choose Number First' : 'Choose Cell First';
+
+  if (dom.btnAutoNotes) {
+    dom.btnAutoNotes.disabled = state.gameOver || autoNotesDisabled;
+    dom.btnAutoNotes.title = autoNotesDisabled
+      ? 'Auto-Notes is disabled on Hard and Expert levels'
+      : 'Compute valid pencil candidates for empty cells';
+  }
+  if (dom.btnRestartPuzzle) {
+    dom.btnRestartPuzzle.disabled = state.gameOver;
+  }
 
   const todayKey = getDailyDateKey();
   const dailyDone = state.stats.lastCompletedDailyDate === todayKey;
   if (dom.chipDaily) dom.chipDaily.classList.toggle('daily-done', dailyDone);
 
+  const savedStd = state.savedSlots?.standard;
+  const savedDaily = state.savedSlots?.daily;
   for (const chip of dom.diffChips) {
-    const active = chip.dataset.diff === state.difficulty;
+    const d = chip.dataset.diff;
+    const active = d === state.difficulty;
     chip.classList.toggle('active', active);
     chip.setAttribute('aria-pressed', String(active));
-  }
-
-  // Auto-clear fastDigit if it just reached 9/9
-  if (state.fastMode && state.fastDigit && digitCounts[state.fastDigit] >= 9) {
-    state.fastDigit = null;
+    const hasSave = !active && (
+      d === 'daily'
+        ? Boolean(savedDaily && savedDaily.dateKey === todayKey && savedDaily.hasMadeMove)
+        : Boolean(savedStd && savedStd.difficulty === d && savedStd.hasMadeMove)
+    );
+    chip.classList.toggle('has-save', hasSave);
   }
 
   for (let d = 1; d <= 9; d++) {
@@ -789,9 +849,6 @@ function placeOrNoteInCell(idx, digit) {
     return;
   }
 
-  hintTargetIdx = -1;
-  clearPendingHint();
-
   if (state.notesMode) {
     if (state.board[idx] !== 0) {
       soundBlocked(state.settings.sound);
@@ -799,6 +856,8 @@ function placeOrNoteInCell(idx, digit) {
       setBanner('Erase the placed digit first to add pencil notes.', '', 1800);
       return;
     }
+    hintTargetIdx = -1;
+    clearPendingHint();
     pushHistory();
     recordFirstMoveIfNeeded();
     state.notes[idx] ^= 1 << (digit - 1);
@@ -809,7 +868,14 @@ function placeOrNoteInCell(idx, digit) {
     return;
   }
 
-  if (state.board[idx] === digit) return;
+  if (state.board[idx] === digit) {
+    state.selectedIdx = idx;
+    onErase();
+    return;
+  }
+
+  hintTargetIdx = -1;
+  clearPendingHint();
 
   pushHistory();
   recordFirstMoveIfNeeded();
@@ -854,6 +920,7 @@ function onErase() {
   const idx = state.selectedIdx;
   if (idx < 0 || state.givens[idx] !== 0) {
     soundBlocked(state.settings.sound);
+    if (idx >= 0) pulseCellClass([idx], 'error-shake', 260);
     return;
   }
   if (state.board[idx] === 0 && state.notes[idx] === 0) return;
@@ -920,8 +987,9 @@ function toggleNotesMode() {
 }
 
 function applyAutoNotes() {
+  hintTargetIdx = -1;
+  clearPendingHint();
   pushHistory();
-  recordFirstMoveIfNeeded();
   let updated = 0;
   for (let i = 0; i < 81; i++) {
     if (state.board[i] === 0) {
@@ -938,6 +1006,11 @@ function applyAutoNotes() {
 
 function onAutoNotes() {
   if (state.gameOver || state.paused || isGenerating) return;
+  if (state.difficulty === 'hard' || state.difficulty === 'expert') {
+    soundBlocked(state.settings.sound);
+    setBanner('Auto-Notes is disabled on Hard and Expert levels.', '', 2200);
+    return;
+  }
   const hasManualNotes = state.notes.some((m, i) => state.board[i] === 0 && m !== 0);
   if (hasManualNotes) {
     confirmWithPlayer(
@@ -995,7 +1068,14 @@ function onSmartHint() {
 }
 
 function checkWinCondition() {
-  if (!isBoardSolved(state.board, state.solution)) return false;
+  if (!isBoardSolved(state.board, state.solution)) {
+    if (!state.settings.checkMistakes && state.board.every((v) => v !== 0)) {
+      soundError(state.settings.sound);
+      triggerHaptic('error');
+      setBanner('Grid is full, but some digits conflict or are incorrect.', 'error', 4000);
+    }
+    return false;
+  }
   endGame(true);
   return true;
 }
@@ -1011,9 +1091,14 @@ function syncElapsedSeconds() {
   }
 }
 
+function syncPauseButtonUI() {
+  if (dom.iconPause) setSvgIcon(dom.iconPause, state.paused ? ICON_PATHS.play : ICON_PATHS.pause);
+  if (dom.btnPause) dom.btnPause.setAttribute('aria-label', state.paused ? 'Resume Game' : 'Pause Game');
+}
+
 function startTimer() {
   stopTimer();
-  if (state.paused || state.gameOver || isGenerating || modalStack.length > 0) return;
+  if (state.paused || state.gameOver || isGenerating || modalStack.length > 0 || document.hidden) return;
   timerBaseSeconds = state.seconds;
   timerAnchorPerfMs = performance.now();
   lastSavedSecond = state.seconds;
@@ -1042,15 +1127,24 @@ function togglePause(forcePause = null, { skipSave = false } = {}) {
   dom.grid.inert = state.paused || isGenerating;
   dom.grid.setAttribute('aria-hidden', String(state.paused));
 
+  syncPauseButtonUI();
   if (state.paused) {
+    pauseOpener = document.activeElement instanceof HTMLElement ? document.activeElement : null;
     stopTimer();
-    setSvgIcon(dom.iconPause, ICON_PATHS.play);
-    dom.btnPause.setAttribute('aria-label', 'Resume Game');
-    dom.btnResume.focus({ preventScroll: true });
+    if (modalStack.length === 0) {
+      dom.btnResume.focus({ preventScroll: true });
+    }
   } else {
-    setSvgIcon(dom.iconPause, ICON_PATHS.pause);
-    dom.btnPause.setAttribute('aria-label', 'Pause Game');
     startTimer();
+    if (modalStack.length === 0) {
+      const target = (pauseOpener && document.contains(pauseOpener) && !pauseOpener.closest('.pause-overlay'))
+        ? pauseOpener
+        : cellNodes[state.selectedIdx]?.el;
+      if (target && typeof target.focus === 'function') {
+        target.focus({ preventScroll: true });
+      }
+      pauseOpener = null;
+    }
   }
 
   syncAndroidBackIntercept();
@@ -1090,8 +1184,9 @@ function restoreSlotIntoState(slot) {
 }
 
 function restartSamePuzzle() {
-  if (isGenerating) return;
+  if (isGenerating || state.gameOver) return;
   cancelScheduledAudio();
+  clearWinWaveTimers();
   stopTimer();
   state.board = state.givens.slice();
   state.notes = new Array(81).fill(0);
@@ -1099,6 +1194,7 @@ function restartSamePuzzle() {
   state.hintsLeft = MAX_HINTS;
   state.seconds = 0;
   state.gameOver = false;
+  state.hasMadeMove = false;
   state.paused = false;
   state.unrankedContinue = false;
   state.fastDigit = null;
@@ -1112,8 +1208,9 @@ function restartSamePuzzle() {
 
   dom.pauseOverlay.classList.remove('active');
   dom.grid.inert = false;
+  syncPauseButtonUI();
   dom.grid.setAttribute('aria-hidden', 'false');
-  setSvgIcon(dom.iconPause, ICON_PATHS.pause);
+  syncPauseButtonUI();
   setBanner(`${DIFF_LABELS[state.difficulty]} puzzle restarted.`, '', 2200);
   renderBoard(-1);
   startTimer();
@@ -1121,26 +1218,33 @@ function restartSamePuzzle() {
   syncAndroidBackIntercept();
 }
 
-async function startNewGame(diff = state.difficulty, { preserveActiveSlot = false } = {}) {
+async function startNewGame(diff = state.difficulty, { preserveActiveSlot = false, startPaused = null } = {}) {
   const targetDiff = DIFF_KEYS.includes(diff) ? diff : 'easy';
   const switchingBetweenDailyAndStandard =
     (state.difficulty === 'daily') !== (targetDiff === 'daily');
 
-  if (preserveActiveSlot && switchingBetweenDailyAndStandard) {
-    // Save current slot before switching between Daily and Standard without punishing streak
-    const curSlotKey = state.difficulty === 'daily' ? 'daily' : 'standard';
-    state.savedSlots[curSlotKey] = snapshotCurrentSlot();
-  } else {
-    resetStreakOnAbandon();
-  }
-
   cancelScheduledAudio();
+  clearWinWaveTimers();
   stopTimer();
   clearPendingHint();
 
+  if (preserveActiveSlot && switchingBetweenDailyAndStandard && !isGenerating) {
+    // Save current slot before switching between Daily and Standard without punishing streak
+    const curSlotKey = state.difficulty === 'daily' ? 'daily' : 'standard';
+    state.savedSlots[curSlotKey] = snapshotCurrentSlot();
+  } else if (!isGenerating) {
+    resetStreakOnAbandon();
+  }
+
+  if (isGenerating) {
+    resetWorker();
+  }
+
   const seq = ++gameGenSeq;
   isGenerating = true;
-  const wasPaused = state.paused;
+  if (startPaused !== null) {
+    state.paused = Boolean(startPaused);
+  }
   if (dom.grid) {
     dom.grid.dataset.ready = 'false';
     dom.grid.inert = true;
@@ -1179,22 +1283,24 @@ async function startNewGame(diff = state.difficulty, { preserveActiveSlot = fals
   const firstEmpty = state.board.findIndex((v) => v === 0);
   state.selectedIdx = firstEmpty >= 0 ? firstEmpty : 0;
 
-  // Respect background pause if user backgrounded mid-generation
-  if (document.hidden || wasPaused) {
+  // Respect live pause state (including backgrounding or user pausing mid-generation)
+  if (document.hidden || state.paused) {
     state.paused = true;
     dom.pauseOverlay.classList.add('active');
     dom.grid.inert = true;
     dom.grid.setAttribute('aria-hidden', 'true');
-    setSvgIcon(dom.iconPause, ICON_PATHS.play);
   } else {
     state.paused = false;
     dom.pauseOverlay.classList.remove('active');
     dom.grid.inert = false;
     dom.grid.setAttribute('aria-hidden', 'false');
-    setSvgIcon(dom.iconPause, ICON_PATHS.pause);
   }
+  syncPauseButtonUI();
 
-  setBanner(`${DIFF_LABELS[state.difficulty]} puzzle ready. Select a cell to begin.`, '', 2500);
+  const modeTitle = state.difficulty === 'daily' && state.dailyDateKey
+    ? `Daily (${state.dailyDateKey})`
+    : DIFF_LABELS[state.difficulty];
+  setBanner(`${modeTitle} puzzle ready. Select a cell to begin.`, '', 2500);
   renderBoard(-1);
   if (dom.grid) dom.grid.dataset.ready = 'true';
   if (!state.paused) startTimer();
@@ -1202,15 +1308,18 @@ async function startNewGame(diff = state.difficulty, { preserveActiveSlot = fals
   syncAndroidBackIntercept();
 }
 
-function requestNewGame(diff = state.difficulty) {
+function requestNewGame(diff = state.difficulty, { startPaused = null } = {}) {
   const targetDiff = DIFF_KEYS.includes(diff) ? diff : 'easy';
   const switchingToDaily = targetDiff === 'daily' && state.difficulty !== 'daily';
   const switchingFromDaily = targetDiff !== 'daily' && state.difficulty === 'daily';
 
   // Seamless dual-slot switching between Daily and Standard without losing progress or streak
   if (switchingToDaily || switchingFromDaily) {
-    const curKey = state.difficulty === 'daily' ? 'daily' : 'standard';
-    state.savedSlots[curKey] = snapshotCurrentSlot();
+    stopTimer();
+    if (!isGenerating) {
+      const curKey = state.difficulty === 'daily' ? 'daily' : 'standard';
+      state.savedSlots[curKey] = snapshotCurrentSlot();
+    }
 
     const nextKey = targetDiff === 'daily' ? 'daily' : 'standard';
     const nextSlot = state.savedSlots[nextKey];
@@ -1222,13 +1331,18 @@ function requestNewGame(diff = state.difficulty) {
     );
 
     if (canRestoreNext) {
-      stopTimer();
+      gameGenSeq++;
+      if (isGenerating) {
+        isGenerating = false;
+        resetWorker();
+      }
       restoreSlotIntoState(nextSlot);
       state.paused = false;
       dom.pauseOverlay.classList.remove('active');
       dom.grid.inert = false;
       dom.grid.setAttribute('aria-hidden', 'false');
-      setSvgIcon(dom.iconPause, ICON_PATHS.pause);
+      if (dom.grid) dom.grid.dataset.ready = 'true';
+      syncPauseButtonUI();
       setBanner(`Resumed your ${DIFF_LABELS[state.difficulty]} puzzle.`, '', 2200);
       renderBoard(-1);
       startTimer();
@@ -1237,11 +1351,37 @@ function requestNewGame(diff = state.difficulty) {
       return;
     }
 
-    startNewGame(targetDiff, { preserveActiveSlot: true });
+    // Warn before silently overwriting an in-progress Standard slot of a different difficulty
+    if (switchingFromDaily && nextSlot && nextSlot.hasMadeMove && nextSlot.difficulty !== targetDiff) {
+      confirmWithPlayer(
+        `Replace saved ${DIFF_LABELS[nextSlot.difficulty]} puzzle?`,
+        `You have an in-progress ${DIFF_LABELS[nextSlot.difficulty]} puzzle saved. Starting ${DIFF_LABELS[targetDiff]} will discard it.`,
+        () => { startNewGame(targetDiff, { preserveActiveSlot: true, startPaused }); },
+        'Start New'
+      );
+      return;
+    }
+
+    startNewGame(targetDiff, { preserveActiveSlot: true, startPaused });
     return;
   }
 
-  if (hasActiveProgress()) {
+  // Pressing New Game while in Daily restarts today's deterministic puzzle without punishing streak
+  if (targetDiff === 'daily' && state.difficulty === 'daily' && !isGenerating && !state.gameOver) {
+    if (hasActiveProgress()) {
+      confirmWithPlayer(
+        'Restart today’s Daily?',
+        'Today’s Daily Challenge is the same puzzle all day. Do you want to reset your board and timer?',
+        restartSamePuzzle,
+        'Restart'
+      );
+    } else {
+      restartSamePuzzle();
+    }
+    return;
+  }
+
+  if (!isGenerating && hasActiveProgress()) {
     const label = targetDiff === state.difficulty ? 'start a new puzzle' : `switch to ${DIFF_LABELS[targetDiff]}`;
     const streakNote = !isReplayingCompletedDaily() && state.stats.streak > 0
       ? ` This will also reset your active ${state.stats.streak}-game streak.`
@@ -1249,33 +1389,60 @@ function requestNewGame(diff = state.difficulty) {
     confirmWithPlayer(
       'Abandon current puzzle?',
       `You have progress in this puzzle. Do you want to discard it and ${label}?${streakNote}`,
-      () => { startNewGame(targetDiff); }
+      () => { startNewGame(targetDiff, { startPaused }); }
     );
   } else {
-    startNewGame(targetDiff);
+    startNewGame(targetDiff, { startPaused });
   }
 }
 
 function buildShareText() {
   const datePart = state.difficulty === 'daily' ? ` (${state.dailyDateKey || getDailyDateKey()})` : '';
+  const unrankedPart = state.unrankedContinue ? ' (Unranked)' : '';
   const hintsUsed = MAX_HINTS - state.hintsLeft;
-  const cleanMark = state.mistakes === 0 && hintsUsed === 0 ? ' ✨ Flawless' : '';
-  return `Pure Sudoku — ${DIFF_LABELS[state.difficulty]}${datePart}\n⏱ ${formatTime(state.seconds)} | ✕ ${state.mistakes} | 💡 ${hintsUsed}${cleanMark}`;
+  const cleanMark = !state.unrankedContinue && state.mistakes === 0 && hintsUsed === 0 ? ' ✨ Flawless' : '';
+  return `Pure Sudoku — ${DIFF_LABELS[state.difficulty]}${datePart}${unrankedPart}\n⏱ ${formatTime(state.seconds)} | ✕ ${state.mistakes} | 💡 ${hintsUsed}${cleanMark}`;
 }
 
 async function shareEndgameResult() {
   const text = buildShareText();
+  const btnShare = document.getElementById('btn-end-share');
+  const flashShareBtn = (label) => {
+    if (!btnShare) return;
+    const prev = btnShare.dataset.origLabel || btnShare.textContent;
+    btnShare.dataset.origLabel = prev;
+    btnShare.textContent = label;
+    setTimeout(() => {
+      btnShare.textContent = prev;
+    }, 2000);
+  };
+
   try {
-    if (navigator.share) {
-      await navigator.share({ title: 'Pure Sudoku', text });
-      return;
-    }
-    if (navigator.clipboard && navigator.clipboard.writeText) {
-      await navigator.clipboard.writeText(text);
-      setBanner('Result copied to clipboard!', 'highlight', 2400);
+    if (window.AndroidBridge && typeof window.AndroidBridge.shareText === 'function') {
+      window.AndroidBridge.shareText(text);
       return;
     }
   } catch (_) {}
+
+  if (navigator.share) {
+    try {
+      await navigator.share({ title: 'Pure Sudoku', text });
+      return;
+    } catch (err) {
+      if (err && err.name === 'AbortError') return;
+    }
+  }
+
+  if (navigator.clipboard && navigator.clipboard.writeText) {
+    try {
+      await navigator.clipboard.writeText(text);
+      flashShareBtn('Copied!');
+      setBanner('Result copied to clipboard!', 'highlight', 2400);
+      return;
+    } catch (_) {}
+  }
+
+  flashShareBtn('Copy Unavailable');
   setBanner(text.replace('\n', ' — '), 'highlight', 4000);
 }
 
@@ -1307,15 +1474,20 @@ function endGame(won) {
       if (state.stats.streak > state.stats.bestStreak) state.stats.bestStreak = state.stats.streak;
 
       dStats.won++;
-      dStats.streak++;
+      if (state.difficulty === 'daily') {
+        const yesterday = new Date();
+        yesterday.setDate(yesterday.getDate() - 1);
+        const prevKey = getDailyDateKey(yesterday);
+        dStats.streak = state.stats.lastCompletedDailyDate === prevKey ? dStats.streak + 1 : 1;
+        state.stats.lastCompletedDailyDate = todayKey;
+      } else {
+        dStats.streak++;
+      }
       if (dStats.streak > dStats.bestStreak) dStats.bestStreak = dStats.streak;
       dStats.totalTime += state.seconds;
       if (typeof dStats.bestTime !== 'number' || state.seconds < dStats.bestTime) {
         dStats.bestTime = state.seconds;
         isNewBest = true;
-      }
-      if (state.difficulty === 'daily') {
-        state.stats.lastCompletedDailyDate = todayKey;
       }
     }
 
@@ -1358,6 +1530,10 @@ function endGame(won) {
   document.getElementById('end-diff').textContent = DIFF_LABELS[state.difficulty];
   document.getElementById('end-mistakes').textContent = String(state.mistakes);
   document.getElementById('end-hints').textContent = String(hintsUsed);
+  const btnEndNew = document.getElementById('btn-end-new');
+  if (btnEndNew) {
+    btnEndNew.textContent = state.difficulty === 'daily' ? 'Replay Daily' : 'Play Another';
+  }
 
   renderBoard(-1);
   saveState();
@@ -1444,6 +1620,7 @@ function closeModal(id) {
   modal.classList.remove('open');
   modal.inert = false;
   delete modal.dataset.stackLevel;
+  if (id === 'modal-confirm') confirmAction = null;
 
   let opener = null;
   for (let i = modalStack.length - 1; i >= 0; i--) {
@@ -1525,6 +1702,9 @@ function bindEvents() {
     if (!cell) return;
     const idx = Number(cell.dataset.idx);
     if (!Number.isInteger(idx) || idx < 0 || idx >= 81) return;
+    if (pendingHint && idx !== pendingHint.idx) {
+      clearPendingHint();
+    }
     state.selectedIdx = idx;
     if (state.fastMode) {
       if (state.fastDigit) {
@@ -1569,7 +1749,7 @@ function bindEvents() {
   });
   document.getElementById('btn-theme').addEventListener('click', () => {
     state.settings.theme = state.settings.theme === 'dark' ? 'light' : 'dark';
-    applyThemeAndAccent();
+    applyThemeAndAccent(true);
     saveState();
   });
   document.getElementById('btn-settings').addEventListener('click', () => {
@@ -1580,6 +1760,7 @@ function bindEvents() {
   dom.btnPause.addEventListener('click', () => togglePause());
   dom.btnResume.addEventListener('click', () => togglePause(false));
   dom.btnRestartPuzzle.addEventListener('click', () => {
+    if (isGenerating || state.gameOver) return;
     confirmWithPlayer(
       'Restart this puzzle?',
       'Your board and timer will reset to the starting clues of this same puzzle.',
@@ -1654,6 +1835,10 @@ function bindEvents() {
       'This clears games played, wins, streaks, and best times across all difficulties.',
       () => {
         state.stats = createFreshStats();
+        if (hasActiveProgress() && !isReplayingCompletedDaily()) {
+          state.stats.played = 1;
+          state.stats.byDifficulty[state.difficulty].played = 1;
+        }
         saveState();
         renderStatsModal();
       },
@@ -1666,6 +1851,9 @@ function bindEvents() {
     el.addEventListener('click', () => {
       if (el.disabled) return;
       state.settings[key] = !state.settings[key];
+      if ((key === 'checkMistakes' || key === 'mistakeLimit') && hasActiveProgress()) {
+        state.unrankedContinue = true;
+      }
       syncSettingsSwitches();
       renderBoard(-1);
       notifySettingsSaved(saveState());
@@ -1730,6 +1918,12 @@ function bindEvents() {
       return;
     }
 
+    // Never intercept browser/OS modifier shortcuts (Ctrl+F, Ctrl+H, Ctrl+N, Alt+Arrow, etc.)
+    if (e.ctrlKey || e.metaKey || e.altKey) return;
+
+    const isTextInput = activeEl instanceof HTMLInputElement || activeEl instanceof HTMLTextAreaElement || Boolean(activeEl && activeEl.isContentEditable);
+    if (isTextInput) return;
+
     if (e.key === ' ') {
       if (isNonCellButton) return;
       e.preventDefault();
@@ -1737,7 +1931,11 @@ function bindEvents() {
       return;
     }
 
-    if (isNonCellButton) return;
+    if (e.key === 'Enter' && !isNonCellButton && state.fastMode && state.fastDigit && state.selectedIdx >= 0) {
+      e.preventDefault();
+      placeOrNoteInCell(state.selectedIdx, state.fastDigit);
+      return;
+    }
 
     if (e.key >= '1' && e.key <= '9') {
       e.preventDefault();
@@ -1776,10 +1974,19 @@ function bindEvents() {
       ArrowUp: [-1, 0],
       ArrowDown: [1, 0],
       ArrowLeft: [0, -1],
-      ArrowRight: [0, 1]
+      ArrowRight: [0, 1],
+      w: [-1, 0],
+      W: [-1, 0],
+      s: [1, 0],
+      S: [1, 0],
+      a: [0, -1],
+      A: [0, -1],
+      d: [0, 1],
+      D: [0, 1]
     };
     if (dirs[e.key]) {
       e.preventDefault();
+      if (pendingHint) clearPendingHint();
       const idx = state.selectedIdx >= 0 ? state.selectedIdx : 0;
       const r = (Math.floor(idx / 9) + dirs[e.key][0] + 9) % 9;
       const c = ((idx % 9) + dirs[e.key][1] + 9) % 9;
@@ -1790,7 +1997,12 @@ function bindEvents() {
   });
 
   document.addEventListener('visibilitychange', () => {
-    if (document.hidden) onBackground();
+    if (document.hidden) {
+      onBackground();
+    } else if (dom.chipDaily) {
+      const todayKey = getDailyDateKey();
+      dom.chipDaily.classList.toggle('daily-done', state.stats.lastCompletedDailyDate === todayKey);
+    }
   });
   window.addEventListener('pagehide', () => {
     stopTimer();
@@ -1808,6 +2020,7 @@ function registerServiceWorker() {
   navigator.serviceWorker.register('./sw.js').then((reg) => {
     const promptUpdate = (worker) => {
       if (!worker || !dom.btnSwUpdate) return;
+      swUpdatePending = true;
       setBanner('A new version of Pure Sudoku is ready.', 'highlight', 0, { keepUpdateBtn: true });
       dom.btnSwUpdate.hidden = false;
       dom.btnSwUpdate.onclick = () => {
@@ -1857,20 +2070,26 @@ function bootstrap() {
   const requestedMode = params.get('mode');
   const validRequestedMode = requestedMode && DIFF_KEYS.includes(requestedMode) ? requestedMode : null;
 
-  if (saved && saved.restoredGame) {
+  const isStaleDaily = Boolean(
+    saved && saved.restoredGame &&
+    saved.difficulty === 'daily' &&
+    saved.dateKey !== getDailyDateKey()
+  );
+
+  if (saved && saved.restoredGame && !isStaleDaily) {
     restoreSlotIntoState(saved);
     updateTimerDisplay();
     togglePause(true, { skipSave: true });
     renderBoard(-1);
     if (dom.grid) dom.grid.dataset.ready = 'true';
 
-    // If launched via shortcut (?mode=daily) while another game is saved, switch safely via dual-slot or confirm
+    // If launched via shortcut (?mode=daily) while another game is saved, switch safely unpaused
     if (validRequestedMode && validRequestedMode !== state.difficulty) {
-      requestNewGame(validRequestedMode);
+      requestNewGame(validRequestedMode, { startPaused: false });
     }
   } else {
     const initialDiff = validRequestedMode || state.difficulty;
-    startNewGame(initialDiff);
+    startNewGame(initialDiff, { startPaused: false });
   }
 
   fitBoardToViewport();
