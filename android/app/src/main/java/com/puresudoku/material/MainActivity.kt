@@ -3,6 +3,7 @@ package com.puresudoku.material
 import android.annotation.SuppressLint
 import android.app.Activity
 import android.content.Context
+import android.content.Intent
 import android.content.res.Configuration
 import android.graphics.Color
 import android.os.Build
@@ -146,6 +147,7 @@ class MainActivity : Activity() {
                     // Recover cleanly if the WebView renderer process is killed by the OS.
                     runOnUiThread {
                         if (isFinishing || isDestroyed) return@runOnUiThread
+                        setBackInterceptEnabled(false)
                         val currentTheme = resolveInitialTheme()
                         val bg = themeBackgroundColor(currentTheme)
                         detachAndDestroyWebView()
@@ -223,7 +225,7 @@ class MainActivity : Activity() {
     private fun handleBackFromAndroid() {
         // Modal -> close, active puzzle -> pause, paused/game-over -> exit.
         webView.evaluateJavascript(
-            "(window.PureSudokuBridge && window.PureSudokuBridge.handleBack()) || (window.pureSudokuHandleBack && window.pureSudokuHandleBack())"
+            "(window.PureSudokuBridge && window.PureSudokuBridge.handleBack ? window.PureSudokuBridge.handleBack() : (window.pureSudokuHandleBack ? window.pureSudokuHandleBack() : false))"
         ) { result ->
             if (result != "true") finish()
         }
@@ -249,7 +251,7 @@ class MainActivity : Activity() {
         }
     }
 
-    internal fun applySystemBarTheme(theme: String, persist: Boolean = true) {
+    internal fun applySystemBarTheme(theme: String, persist: Boolean = false) {
         val normalized = if (theme == "dark") "dark" else "light"
         if (persist) {
             getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE)
@@ -302,6 +304,21 @@ class MainActivity : Activity() {
         }
     }
 
+    internal fun launchShareSheet(text: String) {
+        runOnUiThread {
+            if (isFinishing || isDestroyed) return@runOnUiThread
+            try {
+                val sendIntent = Intent(Intent.ACTION_SEND).apply {
+                    type = "text/plain"
+                    putExtra(Intent.EXTRA_TEXT, text)
+                }
+                startActivity(Intent.createChooser(sendIntent, "Share Pure Sudoku result"))
+            } catch (_: Exception) {
+                // Ignore if no share target exists
+            }
+        }
+    }
+
     class AndroidBridge(activity: MainActivity, hostView: View) {
         private val activityRef = WeakReference(activity)
         private val hostViewRef = WeakReference(hostView)
@@ -329,19 +346,31 @@ class MainActivity : Activity() {
 
         @JavascriptInterface
         fun setSystemBarTheme(theme: String) {
-            activityRef.get()?.applySystemBarTheme(theme)
+            activityRef.get()?.applySystemBarTheme(theme, persist = false)
+        }
+
+        @JavascriptInterface
+        fun setSystemBarTheme(theme: String, persist: Boolean) {
+            activityRef.get()?.applySystemBarTheme(theme, persist = persist)
         }
 
         @JavascriptInterface
         fun setBackInterceptEnabled(enabled: Boolean) {
             activityRef.get()?.setBackInterceptEnabled(enabled)
         }
+
+        @JavascriptInterface
+        fun shareText(text: String) {
+            if (text.isNotBlank()) {
+                activityRef.get()?.launchShareSheet(text)
+            }
+        }
     }
 
     override fun onPause() {
         // Flush JS pause & localStorage save before pausing WebView rendering.
         webView.evaluateJavascript(
-            "(window.PureSudokuBridge && window.PureSudokuBridge.onBackground()) || (window.pureSudokuOnBackground && window.pureSudokuOnBackground())",
+            "if (window.PureSudokuBridge && window.PureSudokuBridge.onBackground) { window.PureSudokuBridge.onBackground(); } else if (window.pureSudokuOnBackground) { window.pureSudokuOnBackground(); }",
             null
         )
         webView.onPause()
