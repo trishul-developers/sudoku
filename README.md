@@ -12,9 +12,9 @@ Pure Sudoku is an offline-first, ad-free Material Design 3 Sudoku PWA and Kotlin
 
 ## Features
 
-- **Five modes:** Easy, Medium, Hard, Expert, and UTC-deterministic Daily Challenge
-- **Verified unique puzzles:** Bitmask + MRV solver guarantees a single unique solution, preserves 180-degree rotational symmetry, grades logical complexity, and runs off the main thread via a Web Worker
-- **Full gameplay suite:** Smart Hints (Mistake Fix, Naked Single, Hidden Single, and labeled Reveal), Pencil Notes, Auto-Notes, Undo/Redo with persisted history, Cell-First & Number-First input, optional manual checking mode, stats/streaks, Light/Dark & accent themes, Web Audio, and native haptics
+- **Five modes:** Calibrated 4-tier difficulty ladder (**Easy**, **Medium**, **Hard**, **Expert**) plus a deterministic local-date **Daily Challenge** with separate saved-slot persistence
+- **Verified unique & graded puzzles:** Bitmask + MRV solver guarantees a single unique solution, grades logical complexity across **Tier 1** (Naked Singles), **Tier 2** (Hidden Singles), **Tier 3** (Locked Candidates & Naked/Hidden Pairs), and **Tier 4** (Naked/Hidden Triples, X-Wing, XY-Wing, Swordfish), and runs off the main thread via a Web Worker
+- **Full gameplay suite:** Smart Hints (Mistake Fix, Naked/Hidden Singles, Pointing/Claiming, Naked/Hidden Pairs & Triples, X-Wing, XY-Wing, Swordfish, and labeled Reveal), Pencil Notes, Auto-Notes (disabled on Hard & Expert), Undo/Redo with persisted history, Cell-First & Number-First input, optional manual checking mode, stats & consecutive-day Daily streaks, Light/Dark & accent themes, Web Audio, native Android sharing, and haptics
 - **Strictly offline & private:** No ads, accounts, analytics, CDNs, or network requests at runtime
 
 ## Project Structure
@@ -42,13 +42,13 @@ npm run package:pwa
 To bump the version atomically across `package.json`, `www/sw.js`, and `.github/release-request.json` (with downgrade protection):
 
 ```sh
-npm run version:set -- 0.2.3
+npm run version:set -- 0.2.6
 ```
 
 ## Android
 
 - **Package ID:** `com.trishul.sudoku` (retained from `v0.1.0` for upgrade continuity)
-- **`versionCode`:** Derived from `package.json` SemVer (`major * 1_000_000 + minor * 1_000 + patch`), e.g. `0.2.3` → `2003`
+- **`versionCode`:** Derived from `package.json` SemVer (`major * 1_000_000 + minor * 1_000 + patch`), e.g. `0.2.6` → `2006`
 - **SDK targets:** `compileSdk = 36`, `targetSdk = 36`, `minSdk = 24`
 - **Toolchain:** Gradle `8.13`, AGP `8.13.2`, Kotlin `2.1.20`, Java `17`
 - **Assets:** `android/app/build.gradle.kts` syncs `www/` (excluding `sw.js` and `manifest.webmanifest`) into generated build assets automatically—no duplicated assets are tracked in Git

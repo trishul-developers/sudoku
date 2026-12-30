@@ -1,5 +1,5 @@
 {
   "tag": "v0.2.6",
   "source": "Pure Sudoku Material 3 with Option E icon",
-  "purpose": "Signed APK, AAB and offline PWA package for v0.2.6 full-width portrait board and inline SVG header fix"
+  "purpose": "Signed APK, AAB and offline PWA package for v0.2.6: calibrated 4-tier difficulty ladder (Hidden Triples, XY-Wing, Swordfish), gameplay/state/UI/Android fixes, and full-width portrait board"
 }
