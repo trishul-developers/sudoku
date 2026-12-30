@@ -67,7 +67,6 @@ const state = {
   notes: new Array(81).fill(0),
   selectedIdx: 0,
   notesMode: false,
-  fastMode: false,
   fastDigit: null,
   mistakes: 0,
   hintsLeft: MAX_HINTS,
@@ -104,6 +103,7 @@ let lastSavedSecond = 0;
 let fitScheduled = false;
 let lastBoardSquare = 0;
 let swUpdatePending = false;
+let showFirstRunBanner = false;
 let pauseOpener = null;
 const winWaveTimers = [];
 
@@ -198,18 +198,40 @@ function formatTime(sec) {
   return `${String(m).padStart(2, '0')}:${String(s).padStart(2, '0')}`;
 }
 
+function hideBanner() {
+  if (!dom.infoBanner || !dom.infoBannerText) return;
+  clearTimeout(bannerTimeout);
+  if (swUpdatePending) {
+    if (dom.btnSwUpdate) dom.btnSwUpdate.hidden = false;
+    dom.infoBannerText.textContent = 'A new version of Pure Sudoku is ready.';
+    dom.infoBanner.className = 'info-banner highlight';
+    dom.infoBanner.hidden = false;
+    return;
+  }
+  dom.infoBannerText.textContent = '';
+  dom.infoBanner.className = 'info-banner';
+  dom.infoBanner.hidden = true;
+  scheduleFitBoard();
+}
+
 function setBanner(msg, type = '', durationMs = 0, { keepUpdateBtn = false } = {}) {
   if (!dom.infoBanner || !dom.infoBannerText) return;
   clearTimeout(bannerTimeout);
+  if (!msg && !keepUpdateBtn && !swUpdatePending) {
+    hideBanner();
+    return;
+  }
   if (dom.btnSwUpdate) {
     dom.btnSwUpdate.hidden = !(keepUpdateBtn || swUpdatePending);
   }
   dom.infoBannerText.textContent = msg;
   dom.infoBanner.className = 'info-banner' + (type ? ` ${type}` : '');
+  dom.infoBanner.hidden = false;
   scheduleFitBoard();
   if (durationMs > 0) {
     bannerTimeout = setTimeout(() => {
-      dom.infoBanner.className = 'info-banner';
+      if (!pendingHint) hideBanner();
+      else dom.infoBanner.className = 'info-banner highlight';
     }, durationMs);
   }
 }
@@ -219,6 +241,7 @@ function clearPendingHint() {
   pendingHint = null;
   if (dom.hintLabel) dom.hintLabel.textContent = 'Hint';
   if (dom.btnHint) dom.btnHint.classList.remove('active');
+  hideBanner();
 }
 
 function snapshotCurrentSlot() {
@@ -298,6 +321,7 @@ function syncSettingsSwitches() {
     [dom.toggleHighlightSame, state.settings.highlightSame],
     [dom.toggleHighlightPeers, state.settings.highlightPeers],
     [dom.toggleAutoPrune, state.settings.autoPruneNotes],
+    [dom.toggleFastMode, state.settings.fastMode],
     [dom.toggleShowTimer, state.settings.showTimer],
     [dom.toggleSound, state.settings.sound],
     [dom.toggleHaptics, state.settings.haptics]
@@ -319,7 +343,6 @@ function cacheDOM() {
   dom.timerPill = document.getElementById('timer-pill');
   dom.timerDisplay = document.getElementById('timer-display');
   dom.mistakesDisplay = document.getElementById('mistakes-display');
-  dom.hintsDisplay = document.getElementById('hints-display');
   dom.progressDisplay = document.getElementById('progress-display');
   dom.progressFill = document.getElementById('progress-fill');
   dom.infoBanner = document.getElementById('info-banner');
@@ -334,14 +357,12 @@ function cacheDOM() {
   dom.metaThemeColor = document.getElementById('meta-theme-color');
   dom.metaAppleStatus = document.getElementById('meta-apple-status');
   dom.btnUndo = document.getElementById('btn-undo');
-  dom.btnRedo = document.getElementById('btn-redo');
   dom.btnErase = document.getElementById('btn-erase');
   dom.btnNotes = document.getElementById('btn-notes');
   dom.notesBadge = document.getElementById('notes-badge');
   dom.btnHint = document.getElementById('btn-hint');
   dom.hintBadge = document.getElementById('hint-badge');
   dom.hintLabel = document.getElementById('hint-label');
-  dom.btnFastMode = document.getElementById('btn-fast-mode');
   dom.btnAutoNotes = document.getElementById('btn-auto-notes');
   dom.chipDaily = document.getElementById('chip-daily');
   dom.diffChips = Array.from(document.querySelectorAll('.diff-chip'));
@@ -353,6 +374,7 @@ function cacheDOM() {
   dom.toggleHighlightSame = document.getElementById('toggle-highlight-same');
   dom.toggleHighlightPeers = document.getElementById('toggle-highlight-peers');
   dom.toggleAutoPrune = document.getElementById('toggle-auto-prune');
+  dom.toggleFastMode = document.getElementById('toggle-fast-mode');
   dom.toggleShowTimer = document.getElementById('toggle-show-timer');
   dom.toggleSound = document.getElementById('toggle-sound');
   dom.toggleHaptics = document.getElementById('toggle-haptics');
@@ -607,11 +629,11 @@ function renderBoard(animateIdx = -1) {
   }
 
   // Auto-clear fastDigit BEFORE computing activeDigit (skip in Notes or Manual mode)
-  if (state.fastMode && state.fastDigit && !state.notesMode && state.settings.checkMistakes && digitCounts[state.fastDigit] >= 9) {
+  if (state.settings.fastMode && state.fastDigit && !state.notesMode && state.settings.checkMistakes && digitCounts[state.fastDigit] >= 9) {
     state.fastDigit = null;
   }
 
-  const activeDigit = state.fastMode && state.fastDigit
+  const activeDigit = state.settings.fastMode && state.fastDigit
     ? state.fastDigit
     : (selIdx >= 0 ? state.board[selIdx] : 0);
 
@@ -734,7 +756,6 @@ function renderBoard(animateIdx = -1) {
       ? `${state.mistakes} / 3`
       : String(state.mistakes);
   }
-  dom.hintsDisplay.textContent = String(state.hintsLeft);
   dom.hintBadge.textContent = String(state.hintsLeft);
 
   const pct = Math.round((filledCorrect / 81) * 100);
@@ -748,7 +769,6 @@ function renderBoard(animateIdx = -1) {
   const autoNotesDisabled = state.difficulty === 'hard' || state.difficulty === 'expert';
 
   dom.btnUndo.disabled = state.history.length === 0 || state.gameOver;
-  dom.btnRedo.disabled = state.redoStack.length === 0 || state.gameOver;
   dom.btnErase.disabled = !canErase;
   dom.btnHint.disabled = state.hintsLeft <= 0 || state.gameOver;
   dom.btnHint.classList.toggle('active', Boolean(pendingHint));
@@ -758,12 +778,6 @@ function renderBoard(animateIdx = -1) {
   dom.btnNotes.classList.toggle('active', state.notesMode);
   dom.btnNotes.setAttribute('aria-pressed', String(state.notesMode));
   dom.notesBadge.textContent = state.notesMode ? 'ON' : 'OFF';
-
-  dom.btnFastMode.disabled = state.gameOver;
-  dom.btnFastMode.classList.toggle('md-btn-primary', state.fastMode);
-  dom.btnFastMode.classList.toggle('md-btn-tonal', !state.fastMode);
-  dom.btnFastMode.setAttribute('aria-pressed', String(state.fastMode));
-  dom.btnFastMode.firstElementChild.textContent = state.fastMode ? 'Choose Number First' : 'Choose Cell First';
 
   if (dom.btnAutoNotes) {
     dom.btnAutoNotes.disabled = state.gameOver || autoNotesDisabled;
@@ -798,7 +812,7 @@ function renderBoard(animateIdx = -1) {
     const { btn, remSpan } = numBtns[d - 1];
     const remaining = Math.max(0, 9 - digitCounts[d]);
     const completed = remaining === 0;
-    const locked = state.fastMode && state.fastDigit === d;
+    const locked = state.settings.fastMode && state.fastDigit === d;
     btn.classList.toggle('completed', completed);
     btn.classList.toggle('locked-digit', locked);
     btn.setAttribute('aria-pressed', String(locked));
@@ -824,6 +838,7 @@ function isReplayingCompletedDaily() {
 
 function recordFirstMoveIfNeeded() {
   if (!state.hasMadeMove) {
+    if (!pendingHint) hideBanner();
     state.hasMadeMove = true;
     if (!isReplayingCompletedDaily()) {
       state.stats.played++;
@@ -874,6 +889,7 @@ function placeOrNoteInCell(idx, digit) {
     return;
   }
 
+  if (hintTargetIdx !== -1 && !pendingHint) hideBanner();
   hintTargetIdx = -1;
   clearPendingHint();
 
@@ -1036,7 +1052,7 @@ function commitHint(hint) {
   prunePeerNotes(hint.idx, hint.digit);
   soundPlace(state.settings.sound);
   triggerHaptic('success');
-  setBanner(hint.message, 'highlight');
+  setBanner(hint.message, 'highlight', 4500);
   renderBoard(hint.idx);
   triggerCompletionCelebration(hint.idx, hint.digit);
   saveState();
@@ -1297,10 +1313,12 @@ async function startNewGame(diff = state.difficulty, { preserveActiveSlot = fals
   }
   syncPauseButtonUI();
 
-  const modeTitle = state.difficulty === 'daily' && state.dailyDateKey
-    ? `Daily (${state.dailyDateKey})`
-    : DIFF_LABELS[state.difficulty];
-  setBanner(`${modeTitle} puzzle ready. Select a cell to begin.`, '', 2500);
+  if (showFirstRunBanner) {
+    showFirstRunBanner = false;
+    setBanner('Select any cell or tap a number to begin.', '', 4500);
+  } else {
+    hideBanner();
+  }
   renderBoard(-1);
   if (dom.grid) dom.grid.dataset.ready = 'true';
   if (!state.paused) startTimer();
@@ -1683,17 +1701,19 @@ window.pureSudokuOnBackground = onBackground;
 
 function toggleFastMode() {
   if (state.gameOver || state.paused || isGenerating) return;
-  state.fastMode = !state.fastMode;
+  state.settings.fastMode = !state.settings.fastMode;
   state.fastDigit = null;
   soundTap(state.settings.sound);
+  syncSettingsSwitches();
   if (!pendingHint && hintTargetIdx === -1) {
     setBanner(
-      state.fastMode ? 'Number-First mode: pick a digit, then tap cells.' : 'Cell-First mode enabled.',
+      state.settings.fastMode ? 'Number-First mode: pick a digit, then tap cells.' : 'Cell-First mode enabled.',
       '',
       2200
     );
   }
   renderBoard(-1);
+  saveState();
 }
 
 function bindEvents() {
@@ -1706,7 +1726,7 @@ function bindEvents() {
       clearPendingHint();
     }
     state.selectedIdx = idx;
-    if (state.fastMode) {
+    if (state.settings.fastMode) {
       if (state.fastDigit) {
         placeOrNoteInCell(idx, state.fastDigit);
       } else {
@@ -1725,7 +1745,7 @@ function bindEvents() {
     if (!btn || btn.disabled) return;
     const digit = Number(btn.dataset.digit);
     if (!Number.isInteger(digit) || digit < 1 || digit > 9) return;
-    if (state.fastMode) {
+    if (state.settings.fastMode) {
       state.fastDigit = state.fastDigit === digit ? null : digit;
       soundTap(state.settings.sound);
       renderBoard(-1);
@@ -1769,12 +1789,10 @@ function bindEvents() {
     );
   });
   dom.btnUndo.addEventListener('click', onUndo);
-  dom.btnRedo.addEventListener('click', onRedo);
   dom.btnErase.addEventListener('click', onErase);
   dom.btnNotes.addEventListener('click', toggleNotesMode);
   dom.btnHint.addEventListener('click', onSmartHint);
   dom.btnAutoNotes.addEventListener('click', onAutoNotes);
-  dom.btnFastMode.addEventListener('click', toggleFastMode);
 
   document.querySelectorAll('[data-close]').forEach((btn) => {
     btn.addEventListener('click', () => closeModal(btn.dataset.close));
@@ -1854,6 +1872,7 @@ function bindEvents() {
       if ((key === 'checkMistakes' || key === 'mistakeLimit') && hasActiveProgress()) {
         state.unrankedContinue = true;
       }
+      if (key === 'fastMode') state.fastDigit = null;
       syncSettingsSwitches();
       renderBoard(-1);
       notifySettingsSaved(saveState());
@@ -1864,6 +1883,7 @@ function bindEvents() {
   bindToggle(dom.toggleHighlightSame, 'highlightSame');
   bindToggle(dom.toggleHighlightPeers, 'highlightPeers');
   bindToggle(dom.toggleAutoPrune, 'autoPruneNotes');
+  bindToggle(dom.toggleFastMode, 'fastMode');
   bindToggle(dom.toggleShowTimer, 'showTimer');
   bindToggle(dom.toggleSound, 'sound');
   bindToggle(dom.toggleHaptics, 'haptics');
@@ -1885,7 +1905,7 @@ function bindEvents() {
         e.preventDefault();
         clearPendingHint();
         renderBoard(-1);
-      } else if (state.fastMode && state.fastDigit) {
+      } else if (state.settings.fastMode && state.fastDigit) {
         e.preventDefault();
         state.fastDigit = null;
         renderBoard(-1);
@@ -1931,7 +1951,7 @@ function bindEvents() {
       return;
     }
 
-    if (e.key === 'Enter' && !isNonCellButton && state.fastMode && state.fastDigit && state.selectedIdx >= 0) {
+    if (e.key === 'Enter' && !isNonCellButton && state.settings.fastMode && state.fastDigit && state.selectedIdx >= 0) {
       e.preventDefault();
       placeOrNoteInCell(state.selectedIdx, state.fastDigit);
       return;
@@ -1940,7 +1960,7 @@ function bindEvents() {
     if (e.key >= '1' && e.key <= '9') {
       e.preventDefault();
       const digit = Number(e.key);
-      if (state.fastMode) {
+      if (state.settings.fastMode) {
         state.fastDigit = state.fastDigit === digit ? null : digit;
         soundTap(state.settings.sound);
         renderBoard(-1);
@@ -2056,6 +2076,7 @@ function bootstrap() {
   bindEvents();
 
   const saved = loadSavedState(window.localStorage, Boolean(prefersDarkQuery && prefersDarkQuery.matches));
+  showFirstRunBanner = !saved;
   if (saved) {
     state.settings = saved.settings;
     state.stats = saved.stats;
